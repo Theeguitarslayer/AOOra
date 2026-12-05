@@ -1,0 +1,16 @@
+{
+  "name": "aoora",
+  "compatibility_date": "2026-12-05",
+  "main": "worker/index.ts",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "aoora",
+      "database_id": "Eeebdb05-e976-405c-a3bd-c3bc5f50b5e8"
+    }
+  ]
+}
