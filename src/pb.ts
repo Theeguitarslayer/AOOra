@@ -1,7 +1,7 @@
-import PocketBase, { RecordModel, RecordSubscription } from 'pocketbase';
+export type RecordModel = Record<string, any> & { id: string };
 
-export const PB_URL_STORAGE_KEY = 'aoora_pb_url';
-export const DEFAULT_DEV_PB_URL = 'http://127.0.0.1:8090';
+export const PB_URL_STORAGE_KEY = 'aoora_api_url';
+export const DEFAULT_DEV_PB_URL = '';
 
 export const PB_COLLECTIONS = [
   'settings',
@@ -144,13 +144,10 @@ export function normalizePbUrl(raw?: string | null): string {
 }
 
 export function getAutoPbUrl(): string {
-  if (typeof window !== 'undefined') {
-    const { protocol, origin, port } = window.location;
-    if ((protocol === 'http:' || protocol === 'https:') && port !== '5173' && port !== '4173') {
-      return origin;
-    }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
   }
-  return DEFAULT_DEV_PB_URL;
+  return '';
 }
 
 export function getPbUrl(): string {
@@ -163,22 +160,16 @@ export function getPbUrl(): string {
   return getAutoPbUrl();
 }
 
-export const pb = new PocketBase(getPbUrl());
-pb.autoCancellation(false);
+let currentBaseUrl = getPbUrl();
 
 export async function updatePbUrl(nextUrl: string): Promise<string> {
   const normalized = normalizePbUrl(nextUrl);
+  currentBaseUrl = normalized;
   try {
     localStorage.setItem(PB_URL_STORAGE_KEY, normalized);
   } catch {
     // ignore
   }
-  try {
-    await pb.realtime.unsubscribe();
-  } catch {
-    // ignore
-  }
-  pb.baseURL = normalized;
   return normalized;
 }
 
@@ -188,23 +179,52 @@ export async function resetPbUrlToAuto(): Promise<string> {
   } catch {
     // ignore
   }
-  try {
-    await pb.realtime.unsubscribe();
-  } catch {
-    // ignore
-  }
   const auto = getAutoPbUrl();
-  pb.baseURL = auto;
+  currentBaseUrl = auto;
   return auto;
 }
 
 export async function checkPbHealth(): Promise<boolean> {
   try {
-    const res = await pb.health.check();
-    return res?.code === 200;
+    const res = await fetch(`${currentBaseUrl || getAutoPbUrl()}/api/health`);
+    return res.ok;
   } catch {
     return false;
   }
+}
+
+async function apiList(col: PbCollectionName, filter?: string): Promise<RecordModel[]> {
+  const q = filter ? `?filter=${encodeURIComponent(filter)}` : '';
+  const res = await fetch(`${currentBaseUrl || getAutoPbUrl()}/api/${col}${q}`);
+  if (!res.ok) throw new Error(`GET ${col} failed`);
+  return res.json();
+}
+
+async function apiCreate(col: PbCollectionName, data: Record<string, unknown>): Promise<RecordModel> {
+  const res = await fetch(`${currentBaseUrl || getAutoPbUrl()}/api/${col}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) throw new Error(`POST ${col} failed`);
+  return res.json();
+}
+
+async function apiUpdate(col: PbCollectionName, id: string, data: Record<string, unknown>): Promise<RecordModel> {
+  const res = await fetch(`${currentBaseUrl || getAutoPbUrl()}/api/${col}/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) throw new Error(`PATCH ${col}/${id} failed`);
+  return res.json();
+}
+
+async function apiDelete(col: PbCollectionName, id: string): Promise<void> {
+  const res = await fetch(`${currentBaseUrl || getAutoPbUrl()}/api/${col}/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error(`DELETE ${col}/${id} failed`);
 }
 
 function formatShortTime(iso?: string): string {
@@ -221,7 +241,7 @@ function formatShortTime(iso?: string): string {
 
 export function getItemPhotoUrl(record?: RecordModel | null): string {
   if (!record || !record.photo) return '';
-  return pb.files.getURL(record, String(record.photo));
+  return String(record.photo);
 }
 
 export function mapSettings(r?: RecordModel | null): SettingsState | null {
@@ -264,7 +284,7 @@ export function mapInventory(r: RecordModel): InventoryItem {
 export function mapOrder(r: RecordModel): OrderItem {
   return {
     id: r.id,
-    orderCode: String(r.orderCode || `ORD-${r.id.slice(-4).toUpperCase()}`),
+    orderCode: String(r.orderCode || `ORD-${String(r.id).slice(-4).toUpperCase()}`),
     itemId: String(r.itemId || ''),
     customerId: String(r.customerId || ''),
     igHandle: String(r.igHandle || ''),
@@ -316,7 +336,7 @@ export function mapReel(r: RecordModel): ReelItem {
   const spendUsd = Number(r.spendUsd) || derivedSpend;
   return {
     id: r.id,
-    code: String(r.code || `Reel #${r.id.slice(-2).toUpperCase()}`),
+    code: String(r.code || `Reel #${String(r.id).slice(-2).toUpperCase()}`),
     title: String(r.title || ''),
     reelUrl: String(r.reelUrl || ''),
     reelCode: String(r.reelCode || ''),
@@ -353,11 +373,20 @@ export function mapDmThread(r: RecordModel): DmThreadItem {
   };
 }
 
-function buildInventoryPayload(
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function buildInventoryPayload(
   data: Partial<Omit<InventoryItem, 'id' | 'batch' | 'photoUrl'>>,
   photoFile?: File | null,
   clearPhoto = false
-): FormData | Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const fields: Record<string, unknown> = {};
   if (data.sku !== undefined) fields.sku = data.sku;
   if (data.title !== undefined) fields.title = data.title;
@@ -379,16 +408,8 @@ function buildInventoryPayload(
   if (data.linkedPostUrl !== undefined) fields.postUrl = data.linkedPostUrl;
 
   if (photoFile instanceof File) {
-    const fd = new FormData();
-    for (const [k, v] of Object.entries(fields)) {
-      if (v === undefined || v === null) continue;
-      fd.append(k, String(v));
-    }
-    fd.append('photo', photoFile);
-    return fd;
-  }
-
-  if (clearPhoto) {
+    fields.photo = await fileToDataUrl(photoFile);
+  } else if (clearPhoto) {
     fields.photo = '';
   }
 
@@ -402,12 +423,12 @@ export const pbApi = {
       adPoolUsd?: number;
       totalBudgetCapUsd?: number;
     }): Promise<SettingsState> => {
-      const existing = await pb.collection('settings').getFullList({ filter: 'key = "global"' });
+      const existing = await apiList('settings', 'key = "global"');
       if (existing.length > 0) {
-        const updated = await pb.collection('settings').update(existing[0].id, data);
+        const updated = await apiUpdate('settings', existing[0].id, data);
         return mapSettings(updated)!;
       }
-      const created = await pb.collection('settings').create({
+      const created = await apiCreate('settings', {
         key: 'global',
         fxRate: data.fxRate ?? 14500,
         adPoolUsd: data.adPoolUsd ?? 40,
@@ -422,8 +443,8 @@ export const pbApi = {
       data: Partial<Omit<InventoryItem, 'id' | 'batch' | 'photoUrl'>>,
       photoFile?: File | null
     ): Promise<InventoryItem> => {
-      const rec = await pb.collection('inventory').create(buildInventoryPayload(data, photoFile));
-      return mapInventory(rec);
+      const payload = await buildInventoryPayload(data, photoFile);
+      return mapInventory(await apiCreate('inventory', payload));
     },
     update: async (
       id: string,
@@ -431,61 +452,61 @@ export const pbApi = {
       photoFile?: File | null,
       clearPhoto = false
     ): Promise<InventoryItem> => {
-      const rec = await pb.collection('inventory').update(id, buildInventoryPayload(data, photoFile, clearPhoto));
-      return mapInventory(rec);
+      const payload = await buildInventoryPayload(data, photoFile, clearPhoto);
+      return mapInventory(await apiUpdate('inventory', id, payload));
     },
-    remove: (id: string) => pb.collection('inventory').delete(id),
+    remove: (id: string) => apiDelete('inventory', id),
   },
 
   orders: {
     create: async (data: Record<string, unknown>): Promise<OrderItem> =>
-      mapOrder(await pb.collection('orders').create(data)),
+      mapOrder(await apiCreate('orders', data)),
     update: async (id: string, data: Record<string, unknown>): Promise<OrderItem> =>
-      mapOrder(await pb.collection('orders').update(id, data)),
-    remove: (id: string) => pb.collection('orders').delete(id),
+      mapOrder(await apiUpdate('orders', id, data)),
+    remove: (id: string) => apiDelete('orders', id),
   },
 
   customers: {
     create: async (data: Record<string, unknown>): Promise<CustomerItem> =>
-      mapCustomer(await pb.collection('customers').create(data)),
+      mapCustomer(await apiCreate('customers', data)),
     update: async (id: string, data: Record<string, unknown>): Promise<CustomerItem> =>
-      mapCustomer(await pb.collection('customers').update(id, data)),
-    remove: (id: string) => pb.collection('customers').delete(id),
+      mapCustomer(await apiUpdate('customers', id, data)),
+    remove: (id: string) => apiDelete('customers', id),
   },
 
   aura_ledger: {
     create: async (data: Record<string, unknown>): Promise<AuraLedgerItem> =>
-      mapAuraLedger(await pb.collection('aura_ledger').create(data)),
+      mapAuraLedger(await apiCreate('aura_ledger', data)),
     update: async (id: string, data: Record<string, unknown>): Promise<AuraLedgerItem> =>
-      mapAuraLedger(await pb.collection('aura_ledger').update(id, data)),
-    remove: (id: string) => pb.collection('aura_ledger').delete(id),
+      mapAuraLedger(await apiUpdate('aura_ledger', id, data)),
+    remove: (id: string) => apiDelete('aura_ledger', id),
   },
 
   reels: {
     create: async (data: Record<string, unknown>): Promise<ReelItem> =>
-      mapReel(await pb.collection('reels').create(data)),
+      mapReel(await apiCreate('reels', data)),
     update: async (id: string, data: Record<string, unknown>): Promise<ReelItem> =>
-      mapReel(await pb.collection('reels').update(id, data)),
-    remove: (id: string) => pb.collection('reels').delete(id),
+      mapReel(await apiUpdate('reels', id, data)),
+    remove: (id: string) => apiDelete('reels', id),
   },
 
   dm_threads: {
     create: async (data: Record<string, unknown>): Promise<DmThreadItem> =>
-      mapDmThread(await pb.collection('dm_threads').create(data)),
+      mapDmThread(await apiCreate('dm_threads', data)),
     update: async (id: string, data: Record<string, unknown>): Promise<DmThreadItem> =>
-      mapDmThread(await pb.collection('dm_threads').update(id, data)),
-    remove: (id: string) => pb.collection('dm_threads').delete(id),
+      mapDmThread(await apiUpdate('dm_threads', id, data)),
+    remove: (id: string) => apiDelete('dm_threads', id),
   },
 
   loadAll: async () => {
     const [settings, inventory, orders, customers, aura_ledger, reels, dm_threads] = await Promise.all([
-      pb.collection('settings').getFullList({ sort: '-created' }),
-      pb.collection('inventory').getFullList({ sort: '-created' }),
-      pb.collection('orders').getFullList({ sort: '-created' }),
-      pb.collection('customers').getFullList({ sort: '-created' }),
-      pb.collection('aura_ledger').getFullList({ sort: '-created' }),
-      pb.collection('reels').getFullList({ sort: '-created' }),
-      pb.collection('dm_threads').getFullList({ sort: '-created' }),
+      apiList('settings'),
+      apiList('inventory'),
+      apiList('orders'),
+      apiList('customers'),
+      apiList('aura_ledger'),
+      apiList('reels'),
+      apiList('dm_threads'),
     ]);
 
     const globalSetting = settings.find((s) => s.key === 'global') || settings[0] || null;
@@ -500,17 +521,8 @@ export const pbApi = {
     };
   },
 
-  subscribeAll: async (
-    onEvent: (collection: PbCollectionName, event: RecordSubscription<RecordModel>) => void
-  ): Promise<() => Promise<void>> => {
-    const unsubs: Array<() => Promise<void>> = [];
-    for (const col of PB_COLLECTIONS) {
-      const unsub = await pb.collection(col).subscribe('*', (e) => onEvent(col, e));
-      unsubs.push(unsub);
-    }
-    return async () => {
-      await Promise.allSettled(unsubs.map((fn) => fn()));
-    };
+  subscribeAll: async (): Promise<() => Promise<void>> => {
+    return async () => {};
   },
 };
 
