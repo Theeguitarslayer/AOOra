@@ -1,7 +1,11 @@
 {
   "name": "aoora",
   "compatibility_date": "2026-12-05",
-  "pages_build_output_dir": "./dist",
+  "main": "worker/index.ts",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS"
+  },
   "d1_databases": [
     {
       "binding": "DB",
