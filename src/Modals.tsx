@@ -13,6 +13,15 @@ import {
   type ToastState,
 } from './shared';
 
+export interface EditReelFormState {
+  id: string;
+  code: string;
+  title: string;
+  reelUrl: string;
+  status: string;
+  spendUsd: string;
+}
+
 export interface AppModalsProps {
   fxRate: number;
   pbUrl: string;
@@ -41,16 +50,16 @@ export interface AppModalsProps {
   onPhotoChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onSubmitPiece: (e: React.FormEvent) => Promise<void>;
 
-  // Reel Details Drawer
+  // Reel Details Drawer & Edit Reel Modal
   selectedReelId: string | null;
   setSelectedReelId: (id: string | null) => void;
-  editingReel: boolean;
-  setEditingReel: React.Dispatch<React.SetStateAction<boolean>>;
-  reelEditDraft: NewReelFormState;
-  setReelEditDraft: React.Dispatch<React.SetStateAction<NewReelFormState>>;
-  onSaveReelEdit: (e: React.FormEvent) => Promise<void>;
+  onOpenEditReel: (r: ReelItem) => void;
   onDeleteReel: (reelId: string) => Promise<void>;
+  onDeleteBoostEntry: (reelId: string, boostId: string) => Promise<void>;
   onOpenBoost: (reelId?: string) => void;
+  editReelForm: EditReelFormState | null;
+  setEditReelForm: React.Dispatch<React.SetStateAction<EditReelFormState | null>>;
+  onSubmitEditReel: (e: React.FormEvent) => Promise<void>;
   onJumpToSku: (sku: string) => void;
 
   // Boost Modal
@@ -742,10 +751,11 @@ export function AppModals(p: AppModalsProps) {
                     <Rocket className="w-3.5 h-3.5" /><span>Add Boost Spend</span>
                   </button>
                   <button
-                    onClick={() => p.setEditingReel((v) => !v)}
+                    type="button"
+                    onClick={() => p.onOpenEditReel(reel)}
                     className="h-7 px-3 rounded bg-[#292931] hover:bg-[#33343c] text-[#e3e1ec] flex items-center gap-1.5 shrink-0"
                   >
-                    <Pencil className="w-3.5 h-3.5" /><span>{p.editingReel ? 'Cancel Edit' : 'Edit Title / Link'}</span>
+                    <Pencil className="w-3.5 h-3.5" /><span>Edit Reel</span>
                   </button>
                   <button
                     type="button"
@@ -757,53 +767,30 @@ export function AppModals(p: AppModalsProps) {
                   </button>
                 </div>
 
-                {p.editingReel ? (
-                  <form onSubmit={p.onSaveReelEdit} className="p-3 rounded bg-[#0d0e15] border border-[#3c4a42]/45 space-y-2.5">
-                    <div>
-                      <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Reel Name</label>
-                      <input
-                        value={p.reelEditDraft.title}
-                        onChange={(e) => p.setReelEditDraft((d) => ({ ...d, title: e.target.value }))}
-                        className="w-full h-8 px-2 rounded bg-[#1e1f26] border border-[#3c4a42]/40 focus:outline-none focus:border-[#4edea3]"
-                      />
-                    </div>
-                    <div>
-                      <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Instagram Reel Link</label>
-                      <input
-                        value={p.reelEditDraft.reelUrl}
-                        onChange={(e) => p.setReelEditDraft((d) => ({ ...d, reelUrl: e.target.value }))}
-                        placeholder="https://www.instagram.com/reel/..."
-                        className="w-full h-8 px-2 rounded bg-[#1e1f26] border border-[#3c4a42]/40 font-mono-num text-[11px] focus:outline-none focus:border-[#4edea3]"
-                      />
-                    </div>
-                    <button type="submit" className="w-full h-7 rounded bg-[#4edea3] text-[#003824] font-semibold text-[11px]">Save Reel Details</button>
-                  </form>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2 font-mono-num">
-                    <div className="p-2.5 rounded bg-[#0d0e15]">
-                      <div className="text-[9px] text-[#86948a]">Linked Pieces</div>
-                      <div className="text-[15px] font-semibold">{linkedPieces.length} <span className="text-[10px] text-[#4edea3] font-normal">({linkedSoldCount} sold)</span></div>
-                    </div>
-                    <div className="p-2.5 rounded bg-[#0d0e15]">
-                      <div className="text-[9px] text-[#86948a]">Attributed Orders</div>
-                      <div className="text-[15px] font-semibold">
-                        {paidOrders.length} paid
-                        {pendingOrdersCount > 0 && <span className="text-[10px] text-[#ffb95f] font-normal"> (+{pendingOrdersCount})</span>}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded bg-[#0d0e15]">
-                      <div className="text-[9px] text-[#86948a]">Gross Profit</div>
-                      <div className="text-[15px] font-semibold text-[#4edea3]">+${grossProfit.toFixed(0)} <span className="text-[10px] text-[#86948a] font-normal">(${paidRev.toFixed(0)} rev)</span></div>
-                    </div>
-                    <div className="p-2.5 rounded bg-[#0d0e15]">
-                      <div className="text-[9px] text-[#86948a]">Net Profit vs Ads</div>
-                      <div className={`text-[15px] font-semibold ${netProfit >= 0 ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}`}>
-                        {netProfit >= 0 ? `+$${netProfit.toFixed(0)}` : `-$${Math.abs(netProfit).toFixed(0)}`}
-                        {roas && <span className="text-[10px] text-[#ffb95f] font-normal ml-1">· {roas}x</span>}
-                      </div>
+                <div className="grid grid-cols-2 gap-2 font-mono-num">
+                  <div className="p-2.5 rounded bg-[#0d0e15]">
+                    <div className="text-[9px] text-[#86948a]">Linked Pieces</div>
+                    <div className="text-[15px] font-semibold">{linkedPieces.length} <span className="text-[10px] text-[#4edea3] font-normal">({linkedSoldCount} sold)</span></div>
+                  </div>
+                  <div className="p-2.5 rounded bg-[#0d0e15]">
+                    <div className="text-[9px] text-[#86948a]">Attributed Orders</div>
+                    <div className="text-[15px] font-semibold">
+                      {paidOrders.length} paid
+                      {pendingOrdersCount > 0 && <span className="text-[10px] text-[#ffb95f] font-normal"> (+{pendingOrdersCount})</span>}
                     </div>
                   </div>
-                )}
+                  <div className="p-2.5 rounded bg-[#0d0e15]">
+                    <div className="text-[9px] text-[#86948a]">Gross Profit</div>
+                    <div className="text-[15px] font-semibold text-[#4edea3]">+${grossProfit.toFixed(0)} <span className="text-[10px] text-[#86948a] font-normal">(${paidRev.toFixed(0)} rev)</span></div>
+                  </div>
+                  <div className="p-2.5 rounded bg-[#0d0e15]">
+                    <div className="text-[9px] text-[#86948a]">Net Profit vs Ads</div>
+                    <div className={`text-[15px] font-semibold ${netProfit >= 0 ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}`}>
+                      {netProfit >= 0 ? `+$${netProfit.toFixed(0)}` : `-$${Math.abs(netProfit).toFixed(0)}`}
+                      {roas && <span className="text-[10px] text-[#ffb95f] font-normal ml-1">· {roas}x</span>}
+                    </div>
+                  </div>
+                </div>
 
                 <div className="space-y-1.5 min-w-0">
                   <div className="flex items-center justify-between flex-wrap gap-1 min-w-0">
@@ -816,7 +803,17 @@ export function AppModals(p: AppModalsProps) {
                     (reel.boostHistory || []).map((b) => (
                       <div key={b.id} className="p-2 rounded bg-[#0d0e15] flex items-center justify-between gap-2 min-w-0 font-mono-num text-[10px]">
                         <span className="truncate text-[#e3e1ec]">{b.note} · <span className="text-[#86948a]">{b.date}</span></span>
-                        <span className="text-[#ffb95f] font-semibold shrink-0">${b.amountUsd.toFixed(2)}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[#ffb95f] font-semibold">${b.amountUsd.toFixed(2)}</span>
+                          <button
+                            type="button"
+                            onClick={() => void p.onDeleteBoostEntry(reel.id, b.id)}
+                            title="Remove boost entry"
+                            className="p-0.5 rounded text-[#86948a] hover:text-[#ffb4ab] hover:bg-[#93000a]/40"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                     ))
                   )}
@@ -864,6 +861,90 @@ export function AppModals(p: AppModalsProps) {
           </div>
         );
       })()}
+
+      {/* ==================== EDIT REEL MODAL ==================== */}
+      {p.editReelForm && (
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => p.setEditReelForm(null)}>
+          <form onClick={(e) => e.stopPropagation()} onSubmit={p.onSubmitEditReel} className="w-full max-w-md bg-[#1e1f26] border border-[#3c4a42]/50 rounded-lg overflow-hidden shadow-2xl">
+            <div className="px-4 py-3 bg-[#1a1b22] border-b border-[#3c4a42]/40 flex items-center justify-between">
+              <h2 className="text-[14px] font-semibold flex items-center gap-1.5">
+                <Pencil className="w-4 h-4 text-[#4edea3]" />Edit Reel
+              </h2>
+              <button type="button" onClick={() => p.setEditReelForm(null)} className="text-[#86948a] hover:text-[#e3e1ec]"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-4 space-y-3 text-[12px]">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Reel Code</label>
+                  <input
+                    value={p.editReelForm.code}
+                    onChange={(e) => p.setEditReelForm((f) => (f ? { ...f, code: e.target.value } : null))}
+                    placeholder="Reel #01"
+                    className="w-full h-8 px-2.5 rounded bg-[#0d0e15] border border-[#3c4a42]/45 font-mono-num text-[#4edea3] focus:outline-none focus:border-[#4edea3]"
+                  />
+                </div>
+                <div>
+                  <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Status</label>
+                  <select
+                    value={p.editReelForm.status}
+                    onChange={(e) => p.setEditReelForm((f) => (f ? { ...f, status: e.target.value } : null))}
+                    className="w-full h-8 px-2 rounded bg-[#0d0e15] border border-[#3c4a42]/45"
+                  >
+                    <option value="organic">Organic</option>
+                    <option value="boosted">Boosted</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Reel Name</label>
+                <input
+                  value={p.editReelForm.title}
+                  onChange={(e) => p.setEditReelForm((f) => (f ? { ...f, title: e.target.value } : null))}
+                  placeholder="e.g. Week 1 Drop Teaser"
+                  className="w-full h-8 px-2.5 rounded bg-[#0d0e15] border border-[#3c4a42]/45 focus:outline-none focus:border-[#4edea3]"
+                />
+              </div>
+
+              <div>
+                <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Instagram Reel Link</label>
+                <input
+                  value={p.editReelForm.reelUrl}
+                  onChange={(e) => p.setEditReelForm((f) => (f ? { ...f, reelUrl: e.target.value } : null))}
+                  placeholder="https://www.instagram.com/reel/ABC123xyz/"
+                  className="w-full h-8 px-2.5 rounded bg-[#0d0e15] border border-[#3c4a42]/45 font-mono-num text-[11px] focus:outline-none focus:border-[#4edea3]"
+                />
+                {(() => {
+                  const { reelCode } = extractReelCode(p.editReelForm.reelUrl);
+                  return (
+                    <div className="font-mono-num text-[9px] mt-1 text-[#86948a]">
+                      {reelCode ? (
+                        <span className="text-[#4edea3]">✓ Recognized IG Code: <strong>{reelCode}</strong> · Auto-links matching Inventory pieces</span>
+                      ) : (
+                        <span>Paste any instagram.com/reel/... or /p/... link</span>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div>
+                <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Total Ad Spend</label>
+                <CurrencyInput
+                  valueUsd={p.editReelForm.spendUsd}
+                  onChangeUsd={(v) => p.setEditReelForm((f) => (f ? { ...f, spendUsd: v } : null))}
+                  fxRate={p.fxRate}
+                  placeholder="0"
+                />
+              </div>
+            </div>
+            <div className="px-4 py-3 bg-[#1a1b22] border-t border-[#3c4a42]/40 flex justify-end gap-2">
+              <button type="button" onClick={() => p.setEditReelForm(null)} className="px-3 h-7 rounded bg-[#292931] text-[#bbcabf]">Cancel</button>
+              <button type="submit" className="px-3.5 h-7 rounded bg-[#4edea3] hover:bg-[#6ffbbe] text-[#003824] font-semibold">Save Reel</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* ==================== RECORD REEL BOOST MODAL ==================== */}
       {p.boostModalOpen && (
