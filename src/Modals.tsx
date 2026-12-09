@@ -1,14 +1,14 @@
 import React from 'react';
 import {
   X, Image, ExternalLink, Rocket, Pencil, Film, Sparkles, Search,
-  AlertTriangle, CheckCircle2, Server, Link2, Trash2, RotateCcw, Users,
+  AlertTriangle, CheckCircle2, Server, Trash2, RotateCcw, Users,
 } from 'lucide-react';
 import type { InventoryItem, OrderItem, CustomerItem, ReelItem } from './pb';
 import {
   CATEGORIES, GENDERS, AURA_REASON_PRESETS, DISTRICTS,
   extractReelCode, formatSYP, CurrencyInput,
   type SaleFormState, type PieceFormState, type BoostFormState,
-  type NewReelFormState, type ReelStatsDraft, type ManualAuraFormState,
+  type NewReelFormState, type ManualAuraFormState,
   type EditCustomerFormState, type EditOrderFormState, type EditAuraEntryFormState,
   type ToastState,
 } from './shared';
@@ -44,11 +44,12 @@ export interface AppModalsProps {
   // Reel Details Drawer
   selectedReelId: string | null;
   setSelectedReelId: (id: string | null) => void;
-  editingReelStats: boolean;
-  setEditingReelStats: React.Dispatch<React.SetStateAction<boolean>>;
-  reelStatsDraft: ReelStatsDraft;
-  setReelStatsDraft: React.Dispatch<React.SetStateAction<ReelStatsDraft>>;
-  onSaveReelStats: (e: React.FormEvent) => Promise<void>;
+  editingReel: boolean;
+  setEditingReel: React.Dispatch<React.SetStateAction<boolean>>;
+  reelEditDraft: NewReelFormState;
+  setReelEditDraft: React.Dispatch<React.SetStateAction<NewReelFormState>>;
+  onSaveReelEdit: (e: React.FormEvent) => Promise<void>;
+  onDeleteReel: (reelId: string) => Promise<void>;
   onOpenBoost: (reelId?: string) => void;
   onJumpToSku: (sku: string) => void;
 
@@ -122,10 +123,6 @@ export interface AppModalsProps {
   setServerUrlDraft: (v: string) => void;
   onSaveServerUrl: (e: React.FormEvent) => Promise<void>;
   onResetServerUrl: () => Promise<void>;
-
-  // Connect Instagram Modal
-  igConnectModalOpen: boolean;
-  setIgConnectModalOpen: (v: boolean) => void;
 
   // Toast
   toast: ToastState | null;
@@ -455,7 +452,7 @@ export function AppModals(p: AppModalsProps) {
               </div>
               <div className="p-4 space-y-3 text-[12px] text-[#bbcabf]">
                 <p>
-                  Permanently remove <strong className="text-[#e3e1ec]">{p.deleteCustomerTarget.igHandle}</strong> and their Aura Ledger history from PocketBase.
+                  Permanently remove <strong className="text-[#e3e1ec]">{p.deleteCustomerTarget.igHandle}</strong> and their Aura Ledger history from the database.
                 </p>
                 {custOrders.length > 0 && (
                   <label className="flex items-start gap-2 p-2.5 rounded bg-[#0d0e15] border border-[#ffb95f]/35 cursor-pointer text-[11px] text-[#ffb95f]">
@@ -535,7 +532,7 @@ export function AppModals(p: AppModalsProps) {
                   )}
                 </div>
                 <div className="flex-1 min-w-0 space-y-1">
-                  <div className="font-medium text-[11px]">Product Photo (Full-Res PocketBase Storage)</div>
+                  <div className="font-medium text-[11px]">Product Photo (Database Storage)</div>
                   <input type="file" accept="image/*" onChange={p.onPhotoChange} className="text-[10px] text-[#bbcabf] file:mr-2 file:px-2 file:py-1 file:rounded file:border-0 file:bg-[#292931] file:text-[#4edea3] file:cursor-pointer" />
                 </div>
                 {p.pieceForm.photoPreview && (
@@ -699,9 +696,17 @@ export function AppModals(p: AppModalsProps) {
         const reel = p.reels.find((r) => r.id === p.selectedReelId);
         if (!reel) return null;
         const linkedPieces = p.inventory.filter((i) => i.linkedReelId === reel.id);
+        const linkedSoldCount = linkedPieces.filter((i) => i.status === 'sold').length;
         const reelOrders = p.orders.filter((o) => o.sourceReelId === reel.id && !['cancelled', 'no_show'].includes(o.status));
         const paidOrders = reelOrders.filter((o) => o.status === 'delivered');
+        const pendingOrdersCount = reelOrders.length - paidOrders.length;
         const paidRev = paidOrders.reduce((s, o) => s + o.priceUsd, 0);
+        const grossProfit = paidOrders.reduce((s, o) => {
+          const it = p.inventory.find((i) => i.id === o.itemId);
+          return s + (o.priceUsd - (it ? it.costUsd : 0));
+        }, 0);
+        const netProfit = grossProfit - reel.spendUsd;
+        const roas = reel.spendUsd > 0 ? (paidRev / reel.spendUsd).toFixed(1) : null;
 
         return (
           <div className="fixed inset-0 z-40 pt-9 bg-black/75 backdrop-blur-sm flex justify-end" onClick={() => p.setSelectedReelId(null)}>
@@ -715,15 +720,12 @@ export function AppModals(p: AppModalsProps) {
                     <span className={`px-1.5 py-0.2 rounded ${reel.status === 'boosted' ? 'bg-[#4edea3]/15 text-[#4edea3]' : 'bg-[#292931] text-[#bbcabf]'}`}>
                       {reel.status === 'boosted' ? `Boosted $${reel.spendUsd.toFixed(2)}` : 'Organic'}
                     </span>
-                    <span className="px-1.5 py-0.2 rounded bg-[#292931] text-[#86948a]">
-                      {reel.syncState === 'manual_override' ? 'Manual Override' : 'Awaiting IG Sync'}
-                    </span>
                   </div>
                   <div className="flex items-center gap-2 mt-0.5 min-w-0">
                     <h2 className="text-[15px] font-semibold truncate">{reel.title}</h2>
                     {reel.reelUrl && (
                       <a href={reel.reelUrl} target="_blank" rel="noreferrer" className="font-mono-num text-[10px] text-[#4edea3] hover:underline flex items-center gap-0.5 shrink-0">
-                        IG <ExternalLink className="w-3 h-3" />
+                        Open IG <ExternalLink className="w-3 h-3" />
                       </a>
                     )}
                   </div>
@@ -739,28 +741,67 @@ export function AppModals(p: AppModalsProps) {
                   >
                     <Rocket className="w-3.5 h-3.5" /><span>Add Boost Spend</span>
                   </button>
-                  <button onClick={() => p.setEditingReelStats((v) => !v)} className="h-7 px-3 rounded bg-[#292931] hover:bg-[#33343c] text-[#e3e1ec] flex items-center gap-1.5 shrink-0">
-                    <Pencil className="w-3.5 h-3.5" />{p.editingReelStats ? 'Cancel Override' : 'Manual Override Stats'}
+                  <button
+                    onClick={() => p.setEditingReel((v) => !v)}
+                    className="h-7 px-3 rounded bg-[#292931] hover:bg-[#33343c] text-[#e3e1ec] flex items-center gap-1.5 shrink-0"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /><span>{p.editingReel ? 'Cancel Edit' : 'Edit Title / Link'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void p.onDeleteReel(reel.id)}
+                    title="Delete reel"
+                    className="h-7 px-2.5 rounded bg-[#0d0e15] hover:bg-[#93000a]/50 border border-[#3c4a42]/40 text-[#86948a] hover:text-[#ffb4ab] flex items-center gap-1 shrink-0 ml-auto"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
 
-                {p.editingReelStats ? (
-                  <form onSubmit={p.onSaveReelStats} className="p-3 rounded bg-[#0d0e15] border border-[#3c4a42]/45 space-y-2.5">
-                    <input value={p.reelStatsDraft.title} onChange={(e) => p.setReelStatsDraft((d) => ({ ...d, title: e.target.value }))} className="w-full h-8 px-2 rounded bg-[#1e1f26] border border-[#3c4a42]/40" />
-                    <div className="grid grid-cols-2 gap-2 font-mono-num text-[10px]">
-                      <div><label className="text-[#86948a] block">Reach</label><input type="number" value={p.reelStatsDraft.reach} onChange={(e) => p.setReelStatsDraft((d) => ({ ...d, reach: e.target.value }))} className="w-full h-7 px-2 rounded bg-[#1e1f26]" /></div>
-                      <div><label className="text-[#86948a] block">Saves</label><input type="number" value={p.reelStatsDraft.saves} onChange={(e) => p.setReelStatsDraft((d) => ({ ...d, saves: e.target.value }))} className="w-full h-7 px-2 rounded bg-[#1e1f26]" /></div>
-                      <div><label className="text-[#86948a] block">Shares</label><input type="number" value={p.reelStatsDraft.shares} onChange={(e) => p.setReelStatsDraft((d) => ({ ...d, shares: e.target.value }))} className="w-full h-7 px-2 rounded bg-[#1e1f26]" /></div>
-                      <div><label className="text-[#86948a] block">DMs</label><input type="number" value={p.reelStatsDraft.dms} onChange={(e) => p.setReelStatsDraft((d) => ({ ...d, dms: e.target.value }))} className="w-full h-7 px-2 rounded bg-[#1e1f26]" /></div>
+                {p.editingReel ? (
+                  <form onSubmit={p.onSaveReelEdit} className="p-3 rounded bg-[#0d0e15] border border-[#3c4a42]/45 space-y-2.5">
+                    <div>
+                      <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Reel Name</label>
+                      <input
+                        value={p.reelEditDraft.title}
+                        onChange={(e) => p.setReelEditDraft((d) => ({ ...d, title: e.target.value }))}
+                        className="w-full h-8 px-2 rounded bg-[#1e1f26] border border-[#3c4a42]/40 focus:outline-none focus:border-[#4edea3]"
+                      />
                     </div>
-                    <button type="submit" className="w-full h-7 rounded bg-[#4edea3] text-[#003824] font-semibold text-[11px]">Save Updated Stats</button>
+                    <div>
+                      <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Instagram Reel Link</label>
+                      <input
+                        value={p.reelEditDraft.reelUrl}
+                        onChange={(e) => p.setReelEditDraft((d) => ({ ...d, reelUrl: e.target.value }))}
+                        placeholder="https://www.instagram.com/reel/..."
+                        className="w-full h-8 px-2 rounded bg-[#1e1f26] border border-[#3c4a42]/40 font-mono-num text-[11px] focus:outline-none focus:border-[#4edea3]"
+                      />
+                    </div>
+                    <button type="submit" className="w-full h-7 rounded bg-[#4edea3] text-[#003824] font-semibold text-[11px]">Save Reel Details</button>
                   </form>
                 ) : (
                   <div className="grid grid-cols-2 gap-2 font-mono-num">
-                    <div className="p-2.5 rounded bg-[#0d0e15]"><div className="text-[9px] text-[#86948a]">Reach</div><div className="text-[15px] font-semibold">{reel.reach.toLocaleString()}</div></div>
-                    <div className="p-2.5 rounded bg-[#0d0e15]"><div className="text-[9px] text-[#86948a]">Saves / Shares</div><div className="text-[15px] font-semibold text-[#4edea3]">{reel.saves} / {reel.shares}</div></div>
-                    <div className="p-2.5 rounded bg-[#0d0e15]"><div className="text-[9px] text-[#86948a]">DMs Triggered</div><div className="text-[15px] font-semibold">{reel.dms}</div></div>
-                    <div className="p-2.5 rounded bg-[#0d0e15]"><div className="text-[9px] text-[#86948a]">Paid Revenue</div><div className="text-[15px] font-semibold text-[#4edea3]">${paidRev.toFixed(0)}</div></div>
+                    <div className="p-2.5 rounded bg-[#0d0e15]">
+                      <div className="text-[9px] text-[#86948a]">Linked Pieces</div>
+                      <div className="text-[15px] font-semibold">{linkedPieces.length} <span className="text-[10px] text-[#4edea3] font-normal">({linkedSoldCount} sold)</span></div>
+                    </div>
+                    <div className="p-2.5 rounded bg-[#0d0e15]">
+                      <div className="text-[9px] text-[#86948a]">Attributed Orders</div>
+                      <div className="text-[15px] font-semibold">
+                        {paidOrders.length} paid
+                        {pendingOrdersCount > 0 && <span className="text-[10px] text-[#ffb95f] font-normal"> (+{pendingOrdersCount})</span>}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded bg-[#0d0e15]">
+                      <div className="text-[9px] text-[#86948a]">Gross Profit</div>
+                      <div className="text-[15px] font-semibold text-[#4edea3]">+${grossProfit.toFixed(0)} <span className="text-[10px] text-[#86948a] font-normal">(${paidRev.toFixed(0)} rev)</span></div>
+                    </div>
+                    <div className="p-2.5 rounded bg-[#0d0e15]">
+                      <div className="text-[9px] text-[#86948a]">Net Profit vs Ads</div>
+                      <div className={`text-[15px] font-semibold ${netProfit >= 0 ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}`}>
+                        {netProfit >= 0 ? `+$${netProfit.toFixed(0)}` : `-$${Math.abs(netProfit).toFixed(0)}`}
+                        {roas && <span className="text-[10px] text-[#ffb95f] font-normal ml-1">· {roas}x</span>}
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -796,7 +837,7 @@ export function AppModals(p: AppModalsProps) {
                         className="w-full p-2 rounded bg-[#0d0e15] hover:bg-[#292931] flex items-center justify-between gap-2 min-w-0 text-left"
                       >
                         <span className="truncate text-[11px]"><strong className="font-mono-num text-[#4edea3] mr-1">{it.sku}</strong>{it.title}</span>
-                        <span className="font-mono-num text-[10px] text-[#bbcabf] shrink-0">${it.priceUsd}</span>
+                        <span className="font-mono-num text-[10px] text-[#bbcabf] shrink-0">${it.priceUsd} · {it.status}</span>
                       </button>
                     ))
                   )}
@@ -887,9 +928,9 @@ export function AppModals(p: AppModalsProps) {
                   return (
                     <div className="font-mono-num text-[9px] mt-1 text-[#86948a]">
                       {reelCode ? (
-                        <span className="text-[#4edea3]">✓ Recognized IG Code: <strong>{reelCode}</strong> · Ready for IG Sync</span>
+                        <span className="text-[#4edea3]">✓ Recognized IG Code: <strong>{reelCode}</strong> · Auto-links matching Inventory pieces</span>
                       ) : (
-                        <span>Paste any instagram.com/reel/... or /p/... link (metrics sync automatically once IG is connected)</span>
+                        <span>Paste any instagram.com/reel/... or /p/... link to open it quickly &amp; auto-link pieces</span>
                       )}
                     </div>
                   );
@@ -1043,7 +1084,7 @@ export function AppModals(p: AppModalsProps) {
             </div>
             <div className="p-4 space-y-2 text-[12px] text-[#bbcabf]">
               <p>
-                This permanently removes <strong className="text-[#e3e1ec]">{p.deleteOrderTarget.orderCode}</strong> ({p.deleteOrderTarget.igHandle} · ${p.deleteOrderTarget.priceUsd}) from PocketBase.
+                This permanently removes <strong className="text-[#e3e1ec]">{p.deleteOrderTarget.orderCode}</strong> ({p.deleteOrderTarget.igHandle} · ${p.deleteOrderTarget.priceUsd}) from the database.
               </p>
               <ul className="list-disc pl-4 space-y-1 font-mono-num text-[10px] text-[#86948a]">
                 <li>Restores the linked 1-of-1 piece back to <span className="text-[#4edea3]">Available</span>.</li>
@@ -1069,13 +1110,13 @@ export function AppModals(p: AppModalsProps) {
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-sm bg-[#1e1f26] border border-[#fc7c78]/50 rounded-lg overflow-hidden shadow-2xl">
             <div className="px-4 py-3 bg-[#1a1b22] border-b border-[#3c4a42]/40 flex items-center justify-between">
               <h2 className="text-[14px] font-semibold text-[#ffb4ab] flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4" />Clear All PocketBase Data?
+                <AlertTriangle className="w-4 h-4" />Clear All Database Data?
               </h2>
               <button type="button" onClick={() => p.setResetConfirmOpen(false)} className="text-[#86948a]"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-4 space-y-2 text-[12px] text-[#bbcabf]">
-              <p>This will permanently wipe all inventory, orders, customers, Aura ledger entries, reels, and DM threads from the connected PocketBase server.</p>
-              <p className="font-mono-num text-[10px] text-[#ffb95f]">Tip: Click &quot;Export (.json)&quot; first if you want a Google Drive backup.</p>
+              <p>This will permanently wipe all inventory, orders, customers, Aura ledger entries, and reels from the connected database.</p>
+              <p className="font-mono-num text-[10px] text-[#ffb95f]">Tip: Click &quot;Export (.json)&quot; first if you want a backup.</p>
             </div>
             <div className="px-4 py-3 bg-[#1a1b22] border-t border-[#3c4a42]/40 flex justify-end gap-2">
               <button type="button" onClick={() => p.setResetConfirmOpen(false)} className="px-3 h-7 rounded bg-[#292931] text-[#bbcabf] text-[12px]">Cancel</button>
@@ -1085,31 +1126,31 @@ export function AppModals(p: AppModalsProps) {
         </div>
       )}
 
-      {/* ==================== POCKETBASE SERVER URL MODAL ==================== */}
+      {/* ==================== SERVER URL MODAL ==================== */}
       {p.serverModalOpen && (
         <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => p.setServerModalOpen(false)}>
           <form onClick={(e) => e.stopPropagation()} onSubmit={p.onSaveServerUrl} className="w-full max-w-md bg-[#1e1f26] border border-[#3c4a42]/50 rounded-lg overflow-hidden shadow-2xl">
             <div className="px-4 py-3 bg-[#1a1b22] border-b border-[#3c4a42]/40 flex items-center justify-between">
-              <h2 className="text-[14px] font-semibold flex items-center gap-1.5"><Server className="w-4 h-4 text-[#4edea3]" />PocketBase Server URL</h2>
+              <h2 className="text-[14px] font-semibold flex items-center gap-1.5"><Server className="w-4 h-4 text-[#4edea3]" />Database Server URL</h2>
               <button type="button" onClick={() => p.setServerModalOpen(false)} className="text-[#86948a]"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-4 space-y-3 text-[12px]">
               <div className="flex items-center justify-between p-2 rounded bg-[#0d0e15] border border-[#3c4a42]/35 font-mono-num text-[10px]">
                 <span className="text-[#86948a]">Status</span>
                 <span className={p.pbOnline ? 'text-[#4edea3] font-semibold' : 'text-[#ffb4ab] font-semibold'}>
-                  {p.pbOnline ? '● PocketBase Live' : '● Offline — Start pocketbase.exe'}
+                  {p.pbOnline ? '● Database Live' : '● Database Offline'}
                 </span>
               </div>
               <div>
-                <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Server Address (Localhost or ZeroTier IP)</label>
+                <label className="font-mono-num text-[10px] text-[#86948a] block mb-1">Worker / API Base URL</label>
                 <input
                   value={p.serverUrlDraft}
                   onChange={(e) => p.setServerUrlDraft(e.target.value)}
-                  placeholder="http://127.0.0.1:8090 or http://10.147.x.x:8090"
+                  placeholder="https://aoora.omar4ala7.workers.dev"
                   className="w-full h-8 px-2.5 rounded bg-[#0d0e15] border border-[#3c4a42]/45 font-mono-num text-[11px] focus:outline-none focus:border-[#4edea3]"
                 />
                 <p className="font-mono-num text-[9px] text-[#86948a] mt-1">
-                  When launched from PocketBase (<code className="text-[#bbcabf]">pb_public</code>), Auto-Detect automatically connects to the host laptop over localhost or ZeroTier.
+                  Auto-Detect automatically connects to the current Cloudflare Worker origin.
                 </p>
               </div>
             </div>
@@ -1127,36 +1168,6 @@ export function AppModals(p: AppModalsProps) {
               </div>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* ==================== CONNECT INSTAGRAM (WEBHOOK READY) MODAL ==================== */}
-      {p.igConnectModalOpen && (
-        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => p.setIgConnectModalOpen(false)}>
-          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-[#1e1f26] border border-[#3c4a42]/50 rounded-lg overflow-hidden shadow-2xl">
-            <div className="px-4 py-3 bg-[#1a1b22] border-b border-[#3c4a42]/40 flex items-center justify-between">
-              <h2 className="text-[14px] font-semibold flex items-center gap-1.5"><Link2 className="w-4 h-4 text-[#4edea3]" />Connect Instagram (@aoora.store)</h2>
-              <button type="button" onClick={() => p.setIgConnectModalOpen(false)} className="text-[#86948a]"><X className="w-4 h-4" /></button>
-            </div>
-            <div className="p-4 space-y-3 text-[12px]">
-              <div className="p-2.5 rounded bg-[#0d0e15] border border-[#4edea3]/30 flex items-center justify-between font-mono-num text-[10px]">
-                <span className="text-[#bbcabf]">PocketBase Webhook Target</span>
-                <span className="text-[#4edea3] font-semibold">Ready (dm_threads + reels)</span>
-              </div>
-              <p className="text-[#bbcabf] leading-relaxed">
-                This inbox is wired directly to PocketBase Realtime. Once your <strong className="text-[#e3e1ec]">@aoora.store</strong> page is live tonight, connect the Meta Webhook bridge and every DM, Reel stat, and Story mention will sync here live on both laptops without rebuilding the app.
-              </p>
-              <div className="p-3 rounded bg-[#0d0e15] border border-[#3c4a42]/35 space-y-1.5 font-mono-num text-[10px] text-[#bbcabf]">
-                <div className="text-[#4edea3] font-semibold uppercase text-[9px] mb-1">Tonight&apos;s 3-Step Activation</div>
-                <div className="flex items-start gap-1.5"><CheckCircle2 className="w-3.5 h-3.5 text-[#4edea3] shrink-0 mt-0.5" /><span>1. Create @aoora.store as a Professional Business account.</span></div>
-                <div className="flex items-start gap-1.5"><CheckCircle2 className="w-3.5 h-3.5 text-[#4edea3] shrink-0 mt-0.5" /><span>2. Add Instagram Messaging + Insights permissions in Meta Developers.</span></div>
-                <div className="flex items-start gap-1.5"><CheckCircle2 className="w-3.5 h-3.5 text-[#4edea3] shrink-0 mt-0.5" /><span>3. Point your webhook bridge to <span className="text-[#ffb95f]">{p.pbUrl}</span>.</span></div>
-              </div>
-            </div>
-            <div className="px-4 py-3 bg-[#1a1b22] border-t border-[#3c4a42]/40 flex justify-end">
-              <button type="button" onClick={() => p.setIgConnectModalOpen(false)} className="px-4 h-7 rounded bg-[#4edea3] hover:bg-[#6ffbbe] text-[#003824] font-semibold">Got It</button>
-            </div>
-          </div>
         </div>
       )}
 
