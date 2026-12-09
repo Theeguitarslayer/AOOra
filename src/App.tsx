@@ -7,7 +7,8 @@ import {
 } from 'lucide-react';
 import {
   pbApi, getPbUrl, updatePbUrl, resetPbUrlToAuto, checkPbHealth,
-  upsertById, removeById,
+  upsertById, removeById, mapSettings, mapInventory, mapOrder,
+  mapCustomer, mapAuraLedger, mapReel, mapDmThread,
   type InventoryItem, type OrderItem, type CustomerItem,
   type AuraLedgerItem, type ReelItem, type DmThreadItem,
 } from './pb';
@@ -26,7 +27,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('overview');
   const [igSubTab, setIgSubTab] = useState<'inbox' | 'reels'>('inbox');
 
-  // --- CONNECTION ---
+  // --- POCKETBASE CONNECTION ---
   const [pbUrl, setPbUrl] = useState(() => getPbUrl());
   const [pbOnline, setPbOnline] = useState(false);
   const [pbLoading, setPbLoading] = useState(true);
@@ -34,7 +35,7 @@ export default function App() {
   const [serverUrlDraft, setServerUrlDraft] = useState(() => getPbUrl());
   const [igConnectModalOpen, setIgConnectModalOpen] = useState(false);
 
-  // --- SETTINGS ---
+  // --- SETTINGS (SYNCED TO POCKETBASE) ---
   const [fxRate, setFxRate] = useState(14500);
   const [editingFx, setEditingFx] = useState(false);
   const [fxDraft, setFxDraft] = useState('14500');
@@ -135,7 +136,7 @@ export default function App() {
   }, []);
 
   // ============================================================================
-  // INITIAL LOAD + HEALTH CHECK
+  // POCKETBASE INITIAL LOAD + REALTIME SUBSCRIPTIONS
   // ============================================================================
   const syncFromPocketBase = useCallback(async (silent = false) => {
     if (!silent) setPbLoading(true);
@@ -176,7 +177,30 @@ export default function App() {
       const connected = await syncFromPocketBase();
       if (!active || !connected) return;
       try {
-        unsub = await pbApi.subscribeAll();
+        unsub = await pbApi.subscribeAll((col, e) => {
+          if (!active) return;
+          setPbOnline(true);
+          if (col === 'settings' && e.action !== 'delete') {
+            const s = mapSettings(e.record);
+            if (s) {
+              setFxRate(s.fxRate);
+              setAdBudgetCapUsd(String(s.adBudgetCapUsd));
+              setTotalBudgetCapUsd(String(s.totalBudgetCapUsd));
+            }
+          } else if (col === 'inventory') {
+            setInventory((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapInventory(e.record))));
+          } else if (col === 'orders') {
+            setOrders((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapOrder(e.record))));
+          } else if (col === 'customers') {
+            setCustomers((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapCustomer(e.record))));
+          } else if (col === 'aura_ledger') {
+            setAuraLedger((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapAuraLedger(e.record))));
+          } else if (col === 'reels') {
+            setReels((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapReel(e.record))));
+          } else if (col === 'dm_threads') {
+            setDmThreads((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapDmThread(e.record))));
+          }
+        });
       } catch {
         setPbOnline(false);
       }
@@ -199,7 +223,7 @@ export default function App() {
     try {
       await pbApi.settings.upsertGlobal(patch);
     } catch {
-      showToast('Database offline — could not save setting', 'error');
+      showToast('PocketBase offline — could not save setting', 'error');
     }
   };
 
@@ -224,7 +248,7 @@ export default function App() {
   const handleExportBackup = () => {
     try {
       const payload = {
-        app: 'AOORa Store', version: '2.5-d1', exportedAt: new Date().toISOString(),
+        app: 'AOORa Store', version: '2.5-pb', exportedAt: new Date().toISOString(),
         fxRate, totalBudgetCapUsd, adBudgetCapUsd,
         inventory, orders, customers, auraLedger, reels, dmThreads,
       };
@@ -331,9 +355,9 @@ export default function App() {
           }
         }
         await syncFromPocketBase(true);
-        showToast('Backup imported into database');
+        showToast('Backup imported into PocketBase');
       } catch {
-        showToast('Failed to import backup into database', 'error');
+        showToast('Failed to import backup into PocketBase', 'error');
       }
     };
     reader.readAsText(file);
@@ -353,9 +377,9 @@ export default function App() {
       setInventory([]); setOrders([]); setCustomers([]); setAuraLedger([]); setReels([]); setDmThreads([]);
       setSelectedThreadId(null); setSelectedCustomerId(null); setSelectedReelId(null);
       setResetConfirmOpen(false);
-      showToast('All database records cleared', 'warn');
+      showToast('All PocketBase records cleared', 'warn');
     } catch {
-      showToast('Failed to clear database records', 'error');
+      showToast('Failed to clear PocketBase records', 'error');
     }
   };
 
@@ -420,7 +444,7 @@ export default function App() {
       setAuraLedger((prev) => upsertById(prev, ledgerRec));
       showToast(`${pts > 0 ? `+${pts}` : pts} Aura logged for ${existing?.igHandle || normHandle}`);
     } catch {
-      showToast('Failed to save Aura entry to database', 'error');
+      showToast('Failed to save Aura entry to PocketBase', 'error');
     }
   };
 
@@ -500,7 +524,7 @@ export default function App() {
       showToast(`${orderCode} booked (${item.sku} locked for ${newOrder.deliveryLoop} delivery)`);
       return true;
     } catch {
-      showToast('Failed to book order in database', 'error');
+      showToast('Failed to book order in PocketBase', 'error');
       return false;
     }
   };
@@ -602,7 +626,7 @@ export default function App() {
       setDeleteOrderTarget(null);
       showToast(`Deleted ${target.orderCode} — piece & Aura synced`, 'warn');
     } catch {
-      showToast('Failed to delete order from database', 'error');
+      showToast('Failed to delete order from PocketBase', 'error');
     }
   };
 
@@ -644,7 +668,7 @@ export default function App() {
       setEditCustomerForm(null);
       showToast(`Updated ${updated.igHandle}`);
     } catch {
-      showToast('Failed to update customer in database', 'error');
+      showToast('Failed to update customer in PocketBase', 'error');
     }
   };
 
@@ -688,7 +712,7 @@ export default function App() {
       setDeleteCustomerWithOrders(false);
       showToast(`Deleted customer ${target.igHandle}`, 'warn');
     } catch {
-      showToast('Failed to delete customer from database', 'error');
+      showToast('Failed to delete customer from PocketBase', 'error');
     }
   };
 
@@ -805,7 +829,7 @@ export default function App() {
       setEditOrderForm(null);
       showToast(`Updated ${updatedOrder.orderCode}`);
     } catch {
-      showToast('Failed to update order in database', 'error');
+      showToast('Failed to update order in PocketBase', 'error');
     }
   };
 
@@ -938,11 +962,11 @@ export default function App() {
         const sku = `#AOR-${String(101 + inventory.length).padStart(4, '0')}`;
         const created = await pbApi.inventory.create({ ...payload, sku }, pieceForm.photoFile);
         setInventory((prev) => upsertById(prev, created));
-        showToast(`Added ${sku} to Inventory`);
+        showToast(`Added ${sku} to PocketBase Inventory`);
       }
       setPieceModalOpen(false);
     } catch {
-      showToast('Failed to save piece to database', 'error');
+      showToast('Failed to save piece to PocketBase', 'error');
     }
   };
 
@@ -957,7 +981,7 @@ export default function App() {
       await pbApi.inventory.remove(itemId);
       setInventory((prev) => removeById(prev, itemId));
       setDeleteConfirmId(null);
-      showToast('Piece deleted from database', 'warn');
+      showToast('Piece deleted from PocketBase', 'warn');
     } catch {
       showToast('Failed to delete piece', 'error');
     }
@@ -1014,7 +1038,21 @@ export default function App() {
       setNewReelForm({ title: '', reelUrl: '' });
       showToast(`${code} logged${reelCode ? ` (${reelCode})` : ''} — ready for IG webhook`);
     } catch {
-      showToast('Failed to save reel to database', 'error');
+      showToast('Failed to save reel to PocketBase', 'error');
+    }
+  };
+
+  const deleteReel = async (reelId: string) => {
+    try {
+      await pbApi.reels.remove(reelId);
+      setReels((prev) => removeById(prev, reelId));
+      if (selectedReelId === reelId) {
+        setSelectedReelId(null);
+        setEditingReelStats(false);
+      }
+      showToast('Reel deleted', 'warn');
+    } catch {
+      showToast('Failed to delete reel', 'error');
     }
   };
 
@@ -1059,7 +1097,7 @@ export default function App() {
       if (matchedReel) showToast(`Recognized & linked ${matchedReel.code} · ${matchedReel.title}`);
       if (customText === null) setDmInput('');
     } catch {
-      showToast('Failed to send message to database', 'error');
+      showToast('Failed to send message to PocketBase', 'error');
     }
   };
 
@@ -1276,13 +1314,13 @@ export default function App() {
           </div>
         </div>
 
-        {/* Database Live Badge + Server URL + Backups */}
+        {/* PocketBase Live Badge + Server URL + Backups */}
         <div className="flex flex-col gap-2 pt-2 border-t border-[#3c4a42]/25">
           <div className="px-2 py-1.5 rounded bg-[#0d0e15] border border-[#3c4a42]/40 space-y-1.5">
             <div className="flex items-center justify-between font-mono-num text-[10px]">
               <span className={`flex items-center gap-1.5 font-semibold ${pbOnline ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}`}>
                 <span className={`w-2 h-2 rounded-full ${pbOnline ? 'bg-[#4edea3] animate-pulse' : 'bg-[#fc7c78]'}`} />
-                {pbOnline ? 'Database Live' : 'Database Offline'}
+                {pbOnline ? 'PocketBase Live' : 'PocketBase Offline'}
               </span>
               <button type="button" onClick={() => void syncFromPocketBase()} title="Refresh sync" className="text-[#86948a] hover:text-[#4edea3]">
                 <RefreshCw className="w-3 h-3" />
@@ -1353,7 +1391,7 @@ export default function App() {
                     <span>AOORa Store · Local COD</span><span className="text-[#86948a]">·</span>
                     <span>{inventory.length} Pieces Tracked</span><span className="text-[#86948a]">·</span>
                     <span className={pbOnline ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}>
-                      {pbOnline ? 'Cloudflare D1 Active' : 'Database Offline'}
+                      {pbOnline ? 'PocketBase Realtime Active' : 'PocketBase Offline'}
                     </span>
                   </div>
                 </div>
@@ -2126,7 +2164,7 @@ export default function App() {
                       <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
                         <MessageSquare className="w-7 h-7 text-[#3c4a42]" />
                         <div className="text-[13px] font-semibold text-[#e3e1ec]">Instagram Webhook Inbox Ready</div>
-                        <p className="font-mono-num text-[10px] text-[#86948a] max-w-xs">Connect @aoora.store to automatically stream live DMs and Reel stats into your database.</p>
+                        <p className="font-mono-num text-[10px] text-[#86948a] max-w-xs">Connect @aoora.store to automatically stream live DMs and Reel stats into PocketBase.</p>
                         <button onClick={() => setIgConnectModalOpen(true)} className="h-7 px-3 rounded bg-[#4edea3] hover:bg-[#6ffbbe] text-[#003824] font-semibold text-[11px] flex items-center gap-1.5">
                           <Link2 className="w-3.5 h-3.5" />Connect Instagram
                         </button>
@@ -2333,8 +2371,18 @@ export default function App() {
                               <td className="px-3 font-mono-num text-[11px] font-semibold">{r.closedOrders} paid{r.pendingCount > 0 ? <span className="text-[#ffb95f] font-normal"> (+{r.pendingCount})</span> : ''}</td>
                               <td className={`px-3 font-mono-num text-[11px] font-semibold ${r.grossProfit > 0 ? 'text-[#4edea3]' : 'text-[#86948a]'}`}>+${r.grossProfit.toFixed(0)}</td>
                               <td className="px-3 text-right" onClick={(e) => e.stopPropagation()}>
-                                {r.selfFunded ? <span className="font-mono-num text-[10px] bg-[#4edea3]/15 text-[#4edea3] border border-[#4edea3]/30 px-2 py-0.5 rounded font-semibold">Self-Funded ✓</span>
-                                  : <button onClick={() => openBoostModal(r.id)} className="font-mono-num text-[10px] bg-[#292931] hover:bg-[#4edea3] hover:text-[#003824] text-[#ffb95f] px-2 py-0.5 rounded">{r.status === 'organic' ? 'Boost Reel →' : '+ Add Spend'}</button>}
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {r.selfFunded ? <span className="font-mono-num text-[10px] bg-[#4edea3]/15 text-[#4edea3] border border-[#4edea3]/30 px-2 py-0.5 rounded font-semibold">Self-Funded ✓</span>
+                                    : <button onClick={() => openBoostModal(r.id)} className="font-mono-num text-[10px] bg-[#292931] hover:bg-[#4edea3] hover:text-[#003824] text-[#ffb95f] px-2 py-0.5 rounded">{r.status === 'organic' ? 'Boost Reel →' : '+ Add Spend'}</button>}
+                                  <button
+                                    type="button"
+                                    onClick={() => void deleteReel(r.id)}
+                                    title="Delete reel"
+                                    className="p-1 rounded bg-[#0d0e15] hover:bg-[#93000a]/50 text-[#86948a] hover:text-[#ffb4ab]"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
