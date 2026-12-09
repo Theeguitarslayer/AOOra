@@ -20,7 +20,7 @@ import {
   type EditCustomerFormState, type EditOrderFormState, type EditAuraEntryFormState,
   type ToastState,
 } from './shared';
-import { AppModals } from './Modals';
+import { AppModals, type EditReelFormState } from './Modals';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('overview');
@@ -94,8 +94,7 @@ export default function App() {
   const [boostModalOpen, setBoostModalOpen] = useState(false);
   const [boostForm, setBoostForm] = useState<BoostFormState>({ reelId: '', amountUsd: '', note: '' });
   const [selectedReelId, setSelectedReelId] = useState<string | null>(null);
-  const [editingReel, setEditingReel] = useState(false);
-  const [reelEditDraft, setReelEditDraft] = useState<NewReelFormState>({ title: '', reelUrl: '' });
+  const [editReelForm, setEditReelForm] = useState<EditReelFormState | null>(null);
   const [newReelModalOpen, setNewReelModalOpen] = useState(false);
   const [newReelForm, setNewReelForm] = useState<NewReelFormState>({ title: '', reelUrl: '' });
 
@@ -334,7 +333,7 @@ export default function App() {
         ...reels.map((r) => pbApi.reels.remove(r.id)),
       ]);
       setInventory([]); setOrders([]); setCustomers([]); setAuraLedger([]); setReels([]);
-      setSelectedCustomerId(null); setSelectedReelId(null);
+      setSelectedCustomerId(null); setSelectedReelId(null); setEditReelForm(null);
       setResetConfirmOpen(false);
       showToast('All database records cleared', 'warn');
     } catch {
@@ -944,6 +943,26 @@ export default function App() {
     }
   };
 
+  const deleteBoostEntry = async (reelId: string, boostId: string) => {
+    const target = reels.find((r) => r.id === reelId);
+    if (!target) return;
+    const removed = (target.boostHistory || []).find((b) => b.id === boostId);
+    const nextHistory = (target.boostHistory || []).filter((b) => b.id !== boostId);
+    const nextSpend = Math.max(0, Number((target.spendUsd - (removed?.amountUsd || 0)).toFixed(2)));
+    const nextStatus = nextSpend > 0 ? 'boosted' : 'organic';
+    try {
+      const updated = await pbApi.reels.update(target.id, {
+        spendUsd: nextSpend,
+        status: nextStatus,
+        boostHistory: nextHistory,
+      });
+      setReels((prev) => upsertById(prev, updated));
+      showToast('Boost entry removed', 'warn');
+    } catch {
+      showToast('Failed to remove boost entry', 'error');
+    }
+  };
+
   const saveNewReel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newReelForm.title.trim()) { showToast('Enter a reel name', 'error'); return; }
@@ -975,10 +994,8 @@ export default function App() {
     try {
       await pbApi.reels.remove(reelId);
       setReels((prev) => removeById(prev, reelId));
-      if (selectedReelId === reelId) {
-        setSelectedReelId(null);
-        setEditingReel(false);
-      }
+      if (selectedReelId === reelId) setSelectedReelId(null);
+      if (editReelForm?.id === reelId) setEditReelForm(null);
       showToast('Reel deleted', 'warn');
     } catch {
       showToast('Failed to delete reel', 'error');
@@ -987,21 +1004,36 @@ export default function App() {
 
   const openReelDetails = (r: ReelItem) => {
     setSelectedReelId(r.id);
-    setEditingReel(false);
-    setReelEditDraft({ title: r.title, reelUrl: r.reelUrl || '' });
   };
 
-  const saveReelEdit = async (e: React.FormEvent) => {
+  const openEditReelModal = (r: ReelItem) => {
+    setEditReelForm({
+      id: r.id,
+      code: r.code || '',
+      title: r.title || '',
+      reelUrl: r.reelUrl || '',
+      status: r.status || 'organic',
+      spendUsd: String(r.spendUsd || 0),
+    });
+  };
+
+  const submitEditReel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedReelId) return;
-    const current = reels.find((r) => r.id === selectedReelId);
+    if (!editReelForm) return;
+    const current = reels.find((r) => r.id === editReelForm.id);
     if (!current) return;
-    const { reelCode, reelUrl } = extractReelCode(reelEditDraft.reelUrl);
+    const title = editReelForm.title.trim();
+    if (!title) { showToast('Enter a reel name', 'error'); return; }
+    const { reelCode, reelUrl } = extractReelCode(editReelForm.reelUrl);
+    const spend = Math.max(0, Number(editReelForm.spendUsd) || 0);
     try {
-      const updated = await pbApi.reels.update(selectedReelId, {
-        title: reelEditDraft.title.trim() || current.title,
-        reelUrl: reelUrl || current.reelUrl,
-        reelCode: reelCode || current.reelCode,
+      const updated = await pbApi.reels.update(current.id, {
+        code: editReelForm.code.trim() || current.code,
+        title,
+        reelUrl: reelUrl || '',
+        reelCode: reelCode || '',
+        status: editReelForm.status || 'organic',
+        spendUsd: Number(spend.toFixed(2)),
       });
       setReels((prev) => upsertById(prev, updated));
       if (reelCode) {
@@ -1011,8 +1043,8 @@ export default function App() {
           setInventory((prev) => upsertById(prev, updatedItem));
         }
       }
-      setEditingReel(false);
-      showToast('Reel details updated');
+      setEditReelForm(null);
+      showToast(`Updated ${updated.code}`);
     } catch {
       showToast('Failed to update reel', 'error');
     }
@@ -1031,7 +1063,7 @@ export default function App() {
       if (e.key === 'Escape') {
         setCmdOpen(false); setSaleModalOpen(false); setPieceModalOpen(false);
         setNewReelModalOpen(false); setBoostModalOpen(false); setSelectedReelId(null);
-        setEditingReel(false); setManualAuraOpen(false); setResetConfirmOpen(false);
+        setEditReelForm(null); setManualAuraOpen(false); setResetConfirmOpen(false);
         setServerModalOpen(false); setDeleteOrderTarget(null);
         setEditCustomerForm(null); setDeleteCustomerTarget(null); setEditOrderForm(null); setEditAuraForm(null);
         setEditingFx(false); setEditingTotalCap(false); setEditingAdCap(false);
@@ -2168,7 +2200,7 @@ export default function App() {
                             {r.roas && <span className="text-[#ffb95f] text-[10px] ml-1.5">· {r.roas}x</span>}
                           </td>
                           <td className="px-3 text-right" onClick={(e) => e.stopPropagation()}>
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                            <div className="inline-flex items-center justify-end gap-1">
                               {r.selfFunded ? (
                                 <span className="font-mono-num text-[10px] bg-[#4edea3]/15 text-[#4edea3] border border-[#4edea3]/30 px-2 py-0.5 rounded font-semibold">Self-Funded ✓</span>
                               ) : (
@@ -2176,6 +2208,14 @@ export default function App() {
                                   {r.status === 'organic' ? 'Boost Reel →' : '+ Add Spend'}
                                 </button>
                               )}
+                              <button
+                                type="button"
+                                onClick={() => openEditReelModal(r)}
+                                title="Edit reel"
+                                className="p-1 rounded bg-[#0d0e15] hover:bg-[#4edea3]/20 text-[#86948a] hover:text-[#4edea3]"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => void deleteReel(r.id)}
@@ -2423,9 +2463,10 @@ export default function App() {
         editingPieceId={editingPieceId} pieceForm={pieceForm} setPieceForm={setPieceForm}
         onPhotoChange={handlePiecePhotoUpload} onSubmitPiece={savePiece}
         selectedReelId={selectedReelId} setSelectedReelId={setSelectedReelId}
-        editingReel={editingReel} setEditingReel={setEditingReel}
-        reelEditDraft={reelEditDraft} setReelEditDraft={setReelEditDraft}
-        onSaveReelEdit={saveReelEdit} onDeleteReel={deleteReel} onOpenBoost={openBoostModal}
+        onOpenEditReel={openEditReelModal} onDeleteReel={deleteReel}
+        onDeleteBoostEntry={deleteBoostEntry} onOpenBoost={openBoostModal}
+        editReelForm={editReelForm} setEditReelForm={setEditReelForm}
+        onSubmitEditReel={submitEditReel}
         onJumpToSku={(sku) => { setInvBatchFilter('All Weeks'); setInvStatusFilter('all'); setInvGenderFilter('All'); setInvSearch(sku); setActiveTab('inventory'); }}
         boostModalOpen={boostModalOpen} setBoostModalOpen={setBoostModalOpen}
         boostForm={boostForm} setBoostForm={setBoostForm} onSubmitBoost={saveBoostSpend}
