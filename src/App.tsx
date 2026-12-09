@@ -1,22 +1,22 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
-  Search, Plus, Package, Truck, MessageSquare, Users, LayoutDashboard,
-  Pencil, Trash2, Check, X, Copy, Send, Flame, Rocket, Star,
+  Search, Plus, Package, Truck, Users, LayoutDashboard,
+  Pencil, Trash2, Check, X, Copy, Rocket,
   ShieldCheck, AlertTriangle, Download, Upload, Grid, List,
-  ExternalLink, Phone, CheckCircle2, Film, Server, Link2, RefreshCw,
+  ExternalLink, Phone, CheckCircle2, Film, Server, RefreshCw,
 } from 'lucide-react';
 import {
   pbApi, getPbUrl, updatePbUrl, resetPbUrlToAuto, checkPbHealth,
   upsertById, removeById,
   type InventoryItem, type OrderItem, type CustomerItem,
-  type AuraLedgerItem, type ReelItem, type DmThreadItem,
+  type AuraLedgerItem, type ReelItem,
 } from './pb';
 import {
   GENDERS, DISTRICTS, STATUS_META, SOURCE_META,
-  getWeekNumber, extractReelCode, extractIgUrlFromText, isThreadUnanswered,
-  isArabicText, formatSYP, getDistrict, getInitials, normalizeHandle, getAuraTier,
+  getWeekNumber, extractReelCode,
+  formatSYP, getDistrict, getInitials, normalizeHandle, getAuraTier,
   CurrencyInput, type SaleFormState, type PieceFormState, type BoostFormState,
-  type NewReelFormState, type ReelStatsDraft, type ManualAuraFormState,
+  type NewReelFormState, type ManualAuraFormState,
   type EditCustomerFormState, type EditOrderFormState, type EditAuraEntryFormState,
   type ToastState,
 } from './shared';
@@ -24,17 +24,15 @@ import { AppModals } from './Modals';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('overview');
-  const [igSubTab, setIgSubTab] = useState<'inbox' | 'reels'>('inbox');
 
-  // --- POCKETBASE CONNECTION ---
+  // --- DATABASE CONNECTION ---
   const [pbUrl, setPbUrl] = useState(() => getPbUrl());
   const [pbOnline, setPbOnline] = useState(false);
   const [pbLoading, setPbLoading] = useState(true);
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverUrlDraft, setServerUrlDraft] = useState(() => getPbUrl());
-  const [igConnectModalOpen, setIgConnectModalOpen] = useState(false);
 
-  // --- SETTINGS (SYNCED TO POCKETBASE) ---
+  // --- SETTINGS (SYNCED TO DATABASE) ---
   const [fxRate, setFxRate] = useState(14500);
   const [editingFx, setEditingFx] = useState(false);
   const [fxDraft, setFxDraft] = useState('14500');
@@ -49,7 +47,6 @@ export default function App() {
   const [reels, setReels] = useState<ReelItem[]>([]);
   const [orders, setOrders] = useState<OrderItem[]>([]);
   const [auraLedger, setAuraLedger] = useState<AuraLedgerItem[]>([]);
-  const [dmThreads, setDmThreads] = useState<DmThreadItem[]>([]);
 
   // --- MODALS & UI FEEDBACK ---
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -93,24 +90,12 @@ export default function App() {
   const [delStatusFilter, setDelStatusFilter] = useState('all');
   const [cancelPromptOrderId, setCancelPromptOrderId] = useState<string | null>(null);
 
-  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
-  const [showOrderPanel, setShowOrderPanel] = useState(true);
-  const [dmFilter, setDmFilter] = useState('all');
-  const [dmSearch, setDmSearch] = useState('');
-  const [dmInput, setDmInput] = useState('');
-  const [inboxOrderForm, setInboxOrderForm] = useState<Omit<SaleFormState, 'isHold'>>({
-    itemId: '', priceUsd: '', deliveryFeeUsd: '1.5', igHandle: '', phone: '+963 9',
-    district: 'Mezzeh', customDistrict: '', arabicAddress: '',
-    deliveryLoop: 'thursday', assignedCourier: 'Omar', customCourierName: '',
-    source: 'ig_dm', sourceReelId: '',
-  });
-
   const [reelFilter, setReelFilter] = useState('all');
   const [boostModalOpen, setBoostModalOpen] = useState(false);
   const [boostForm, setBoostForm] = useState<BoostFormState>({ reelId: '', amountUsd: '', note: '' });
   const [selectedReelId, setSelectedReelId] = useState<string | null>(null);
-  const [editingReelStats, setEditingReelStats] = useState(false);
-  const [reelStatsDraft, setReelStatsDraft] = useState<ReelStatsDraft>({ title: '', reach: '', saves: '', shares: '', dms: '' });
+  const [editingReel, setEditingReel] = useState(false);
+  const [reelEditDraft, setReelEditDraft] = useState<NewReelFormState>({ title: '', reelUrl: '' });
   const [newReelModalOpen, setNewReelModalOpen] = useState(false);
   const [newReelForm, setNewReelForm] = useState<NewReelFormState>({ title: '', reelUrl: '' });
 
@@ -135,9 +120,9 @@ export default function App() {
   }, []);
 
   // ============================================================================
-  // POCKETBASE INITIAL LOAD + REALTIME SUBSCRIPTIONS
+  // DATABASE INITIAL LOAD + HEALTH CHECK
   // ============================================================================
-  const syncFromPocketBase = useCallback(async (silent = false) => {
+  const syncFromDatabase = useCallback(async (silent = false) => {
     if (!silent) setPbLoading(true);
     try {
       const ok = await checkPbHealth();
@@ -151,7 +136,6 @@ export default function App() {
       setCustomers(data.customers);
       setAuraLedger(data.auraLedger);
       setReels(data.reels);
-      setDmThreads(data.dmThreads);
       if (data.settings) {
         setFxRate(data.settings.fxRate);
         setFxDraft(String(data.settings.fxRate));
@@ -173,9 +157,9 @@ export default function App() {
     let unsub: (() => Promise<void>) | null = null;
 
     const connect = async () => {
-      const connected = await syncFromPocketBase();
+      const connected = await syncFromDatabase();
       if (!active || !connected) return;
-    try {
+      try {
         unsub = await pbApi.subscribeAll();
       } catch {
         setPbOnline(false);
@@ -193,13 +177,13 @@ export default function App() {
       clearInterval(healthTimer);
       if (unsub) void unsub();
     };
-  }, [pbUrl, syncFromPocketBase]);
+  }, [pbUrl, syncFromDatabase]);
 
   const saveSettings = async (patch: { fxRate?: number; adPoolUsd?: number; totalBudgetCapUsd?: number }) => {
     try {
       await pbApi.settings.upsertGlobal(patch);
     } catch {
-      showToast('PocketBase offline — could not save setting', 'error');
+      showToast('Database offline — could not save setting', 'error');
     }
   };
 
@@ -224,9 +208,9 @@ export default function App() {
   const handleExportBackup = () => {
     try {
       const payload = {
-        app: 'AOORa Store', version: '2.5-pb', exportedAt: new Date().toISOString(),
+        app: 'AOORa Store', version: '2.6-d1', exportedAt: new Date().toISOString(),
         fxRate, totalBudgetCapUsd, adBudgetCapUsd,
-        inventory, orders, customers, auraLedger, reels, dmThreads,
+        inventory, orders, customers, auraLedger, reels,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -265,7 +249,7 @@ export default function App() {
           for (const r of data.reels) {
             const c = await pbApi.reels.create({
               code: r.code || '', title: r.title || 'Imported Reel', reelUrl: r.reelUrl || '',
-              reelCode: r.reelCode || '', syncState: r.syncState || 'awaiting_ig_sync',
+              reelCode: r.reelCode || '', syncState: r.syncState || 'manual',
               status: r.status || 'organic', spendUsd: Number(r.spendUsd) || 0,
               reach: Number(r.reach) || 0, saves: Number(r.saves) || 0,
               shares: Number(r.shares) || 0, dms: Number(r.dms) || 0,
@@ -330,10 +314,10 @@ export default function App() {
             });
           }
         }
-        await syncFromPocketBase(true);
-        showToast('Backup imported into PocketBase');
+        await syncFromDatabase(true);
+        showToast('Backup imported into Database');
       } catch {
-        showToast('Failed to import backup into PocketBase', 'error');
+        showToast('Failed to import backup into Database', 'error');
       }
     };
     reader.readAsText(file);
@@ -348,46 +332,15 @@ export default function App() {
         ...customers.map((c) => pbApi.customers.remove(c.id)),
         ...auraLedger.map((a) => pbApi.aura_ledger.remove(a.id)),
         ...reels.map((r) => pbApi.reels.remove(r.id)),
-        ...dmThreads.map((t) => pbApi.dm_threads.remove(t.id)),
       ]);
-      setInventory([]); setOrders([]); setCustomers([]); setAuraLedger([]); setReels([]); setDmThreads([]);
-      setSelectedThreadId(null); setSelectedCustomerId(null); setSelectedReelId(null);
+      setInventory([]); setOrders([]); setCustomers([]); setAuraLedger([]); setReels([]);
+      setSelectedCustomerId(null); setSelectedReelId(null);
       setResetConfirmOpen(false);
-      showToast('All PocketBase records cleared', 'warn');
+      showToast('All database records cleared', 'warn');
     } catch {
-      showToast('Failed to clear PocketBase records', 'error');
+      showToast('Failed to clear database records', 'error');
     }
   };
-
-  // --- SYNC INBOX INSPECTOR ---
-  const selectedThread = useMemo(
-    () => dmThreads.find((t) => t.id === selectedThreadId) || null,
-    [dmThreads, selectedThreadId]
-  );
-
-  useEffect(() => {
-    if (!selectedThread) return;
-    const cust = customers.find((c) => c.igHandle.toLowerCase() === selectedThread.igHandle.toLowerCase());
-    const firstAvail = inventory.find((i) => i.status === 'available');
-    const isFreeDel = (cust?.auraPoints || 0) >= 1500;
-    const distKey = cust?.district || selectedThread.district || 'Mezzeh';
-    const isKnownDist = DISTRICTS.some((d) => d.key === distKey);
-    setInboxOrderForm({
-      itemId: firstAvail ? firstAvail.id : '',
-      priceUsd: firstAvail ? String(firstAvail.priceUsd) : '',
-      deliveryFeeUsd: isFreeDel ? '0' : '1.5',
-      igHandle: selectedThread.igHandle,
-      phone: cust?.phone || selectedThread.phone || '+963 9',
-      district: isKnownDist ? distKey : 'Custom',
-      customDistrict: isKnownDist ? '' : distKey,
-      arabicAddress: cust?.arabicAddress || selectedThread.arabicAddress || '',
-      deliveryLoop: 'thursday',
-      assignedCourier: 'Omar',
-      customCourierName: '',
-      source: selectedThread.source || 'ig_dm',
-      sourceReelId: selectedThread.sourceReelId || '',
-    });
-  }, [selectedThreadId, dmThreads.length, customers, inventory]);
 
   // --- AURA ACTIONS ---
   const awardAura = async ({
@@ -420,7 +373,7 @@ export default function App() {
       setAuraLedger((prev) => upsertById(prev, ledgerRec));
       showToast(`${pts > 0 ? `+${pts}` : pts} Aura logged for ${existing?.igHandle || normHandle}`);
     } catch {
-      showToast('Failed to save Aura entry to PocketBase', 'error');
+      showToast('Failed to save Aura entry to Database', 'error');
     }
   };
 
@@ -500,7 +453,7 @@ export default function App() {
       showToast(`${orderCode} booked (${item.sku} locked for ${newOrder.deliveryLoop} delivery)`);
       return true;
     } catch {
-      showToast('Failed to book order in PocketBase', 'error');
+      showToast('Failed to book order in Database', 'error');
       return false;
     }
   };
@@ -602,7 +555,7 @@ export default function App() {
       setDeleteOrderTarget(null);
       showToast(`Deleted ${target.orderCode} — piece & Aura synced`, 'warn');
     } catch {
-      showToast('Failed to delete order from PocketBase', 'error');
+      showToast('Failed to delete order from Database', 'error');
     }
   };
 
@@ -644,7 +597,7 @@ export default function App() {
       setEditCustomerForm(null);
       showToast(`Updated ${updated.igHandle}`);
     } catch {
-      showToast('Failed to update customer in PocketBase', 'error');
+      showToast('Failed to update customer in Database', 'error');
     }
   };
 
@@ -688,7 +641,7 @@ export default function App() {
       setDeleteCustomerWithOrders(false);
       showToast(`Deleted customer ${target.igHandle}`, 'warn');
     } catch {
-      showToast('Failed to delete customer from PocketBase', 'error');
+      showToast('Failed to delete customer from Database', 'error');
     }
   };
 
@@ -805,7 +758,7 @@ export default function App() {
       setEditOrderForm(null);
       showToast(`Updated ${updatedOrder.orderCode}`);
     } catch {
-      showToast('Failed to update order in PocketBase', 'error');
+      showToast('Failed to update order in Database', 'error');
     }
   };
 
@@ -938,11 +891,11 @@ export default function App() {
         const sku = `#AOR-${String(101 + inventory.length).padStart(4, '0')}`;
         const created = await pbApi.inventory.create({ ...payload, sku }, pieceForm.photoFile);
         setInventory((prev) => upsertById(prev, created));
-        showToast(`Added ${sku} to PocketBase Inventory`);
+        showToast(`Added ${sku} to Inventory`);
       }
       setPieceModalOpen(false);
     } catch {
-      showToast('Failed to save piece to PocketBase', 'error');
+      showToast('Failed to save piece to Database', 'error');
     }
   };
 
@@ -957,13 +910,13 @@ export default function App() {
       await pbApi.inventory.remove(itemId);
       setInventory((prev) => removeById(prev, itemId));
       setDeleteConfirmId(null);
-      showToast('Piece deleted from PocketBase', 'warn');
+      showToast('Piece deleted from Inventory', 'warn');
     } catch {
       showToast('Failed to delete piece', 'error');
     }
   };
 
-  // --- REELS & DM HANDLERS ---
+  // --- REELS HANDLERS ---
   const openBoostModal = (reelId = '') => {
     const targetId = reelId || reels[0]?.id || '';
     if (!targetId) { showToast('Log a reel first before recording a boost', 'warn'); return; }
@@ -999,7 +952,7 @@ export default function App() {
     const code = `Reel #${String(reels.length + 1).padStart(2, '0')}`;
     try {
       const created = await pbApi.reels.create({
-        code, title: newReelForm.title.trim(), reelUrl, reelCode, syncState: 'awaiting_ig_sync',
+        code, title: newReelForm.title.trim(), reelUrl, reelCode, syncState: 'manual',
         status: 'organic', spendUsd: 0, reach: 0, saves: 0, shares: 0, dms: 0, boostHistory: [],
       });
       setReels((prev) => upsertById(prev, created));
@@ -1012,9 +965,9 @@ export default function App() {
       }
       setNewReelModalOpen(false);
       setNewReelForm({ title: '', reelUrl: '' });
-      showToast(`${code} logged${reelCode ? ` (${reelCode})` : ''} — ready for IG webhook`);
+      showToast(`${code} logged${reelCode ? ` (${reelCode})` : ''}`);
     } catch {
-      showToast('Failed to save reel to PocketBase', 'error');
+      showToast('Failed to save reel to Database', 'error');
     }
   };
 
@@ -1024,7 +977,7 @@ export default function App() {
       setReels((prev) => removeById(prev, reelId));
       if (selectedReelId === reelId) {
         setSelectedReelId(null);
-        setEditingReelStats(false);
+        setEditingReel(false);
       }
       showToast('Reel deleted', 'warn');
     } catch {
@@ -1034,55 +987,34 @@ export default function App() {
 
   const openReelDetails = (r: ReelItem) => {
     setSelectedReelId(r.id);
-    setEditingReelStats(false);
-    setReelStatsDraft({ title: r.title, reach: String(r.reach), saves: String(r.saves), shares: String(r.shares), dms: String(r.dms) });
+    setEditingReel(false);
+    setReelEditDraft({ title: r.title, reelUrl: r.reelUrl || '' });
   };
 
-  const saveReelStats = async (e: React.FormEvent) => {
+  const saveReelEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedReelId) return;
     const current = reels.find((r) => r.id === selectedReelId);
     if (!current) return;
+    const { reelCode, reelUrl } = extractReelCode(reelEditDraft.reelUrl);
     try {
       const updated = await pbApi.reels.update(selectedReelId, {
-        title: reelStatsDraft.title.trim() || current.title,
-        reach: Number(reelStatsDraft.reach) || 0, saves: Number(reelStatsDraft.saves) || 0,
-        shares: Number(reelStatsDraft.shares) || 0, dms: Number(reelStatsDraft.dms) || 0,
-        syncState: 'manual_override',
+        title: reelEditDraft.title.trim() || current.title,
+        reelUrl: reelUrl || current.reelUrl,
+        reelCode: reelCode || current.reelCode,
       });
       setReels((prev) => upsertById(prev, updated));
-      setEditingReelStats(false);
-      showToast('Reel stats updated');
+      if (reelCode) {
+        const toLink = inventory.filter((it) => !it.linkedReelId && it.linkedPostUrl && extractReelCode(it.linkedPostUrl).reelCode === reelCode);
+        for (const it of toLink) {
+          const updatedItem = await pbApi.inventory.update(it.id, { linkedReelId: updated.id });
+          setInventory((prev) => upsertById(prev, updatedItem));
+        }
+      }
+      setEditingReel(false);
+      showToast('Reel details updated');
     } catch {
-      showToast('Failed to update reel stats', 'error');
-    }
-  };
-
-  const sendDmMessage = async (customText: string | null = null) => {
-    const text = (customText ?? dmInput).trim();
-    if (!text || !selectedThread) return;
-    const { reelCode } = extractReelCode(extractIgUrlFromText(text));
-    const matchedReel = reelCode ? reels.find((r) => r.reelCode === reelCode) : null;
-    const nextMessages = [...selectedThread.messages, { id: `m-${Date.now()}`, sender: 'AOORa Store', text, time: 'Now' }];
-    try {
-      const updated = await pbApi.dm_threads.update(selectedThread.id, {
-        lastMessage: text, unanswered: false, messages: nextMessages,
-        ...(matchedReel ? { sourceReelId: matchedReel.id, reelCode: matchedReel.reelCode } : {}),
-      });
-      setDmThreads((prev) => upsertById(prev, updated));
-      if (matchedReel) showToast(`Recognized & linked ${matchedReel.code} · ${matchedReel.title}`);
-      if (customText === null) setDmInput('');
-    } catch {
-      showToast('Failed to send message to PocketBase', 'error');
-    }
-  };
-
-  const toggleThreadAnswered = async (thread: DmThreadItem) => {
-    try {
-      const updated = await pbApi.dm_threads.update(thread.id, { unanswered: !isThreadUnanswered(thread) });
-      setDmThreads((prev) => upsertById(prev, updated));
-    } catch {
-      showToast('Failed to update DM status', 'error');
+      showToast('Failed to update reel', 'error');
     }
   };
 
@@ -1099,8 +1031,8 @@ export default function App() {
       if (e.key === 'Escape') {
         setCmdOpen(false); setSaleModalOpen(false); setPieceModalOpen(false);
         setNewReelModalOpen(false); setBoostModalOpen(false); setSelectedReelId(null);
-        setEditingReelStats(false); setManualAuraOpen(false); setResetConfirmOpen(false);
-        setServerModalOpen(false); setIgConnectModalOpen(false); setDeleteOrderTarget(null);
+        setEditingReel(false); setManualAuraOpen(false); setResetConfirmOpen(false);
+        setServerModalOpen(false); setDeleteOrderTarget(null);
         setEditCustomerForm(null); setDeleteCustomerTarget(null); setEditOrderForm(null); setEditAuraForm(null);
         setEditingFx(false); setEditingTotalCap(false); setEditingAdCap(false);
         setDeleteConfirmId(null); setCancelPromptOrderId(null);
@@ -1115,7 +1047,6 @@ export default function App() {
   }, [activeTab, inventory, reels]);
 
   // --- COMPUTED METRICS ---
-  const unansweredDmCount = useMemo(() => dmThreads.filter(isThreadUnanswered).length, [dmThreads]);
   const availPieces = useMemo(() => inventory.filter((i) => i.status === 'available'), [inventory]);
   const soldCount = useMemo(() => inventory.filter((i) => i.status === 'sold').length, [inventory]);
   const reservedCount = useMemo(() => inventory.filter((i) => i.status === 'reserved').length, [inventory]);
@@ -1143,7 +1074,7 @@ export default function App() {
 
   const navItems = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, badge: null, badgeCls: '' },
-    { id: 'instagram', label: 'Instagram', icon: MessageSquare, badge: unansweredDmCount > 0 ? `${unansweredDmCount} Unanswered` : null, badgeCls: 'bg-[#ee9800]/20 text-[#ffb95f] border border-[#ffb95f]/30' },
+    { id: 'instagram', label: 'Instagram Reels', icon: Film, badge: String(reels.length), badgeCls: 'bg-[#292931] text-[#bbcabf]' },
     { id: 'inventory', label: 'Inventory (1-of-1)', icon: Package, badge: String(inventory.length), badgeCls: 'bg-[#292931] text-[#bbcabf]' },
     { id: 'delivery', label: 'Delivery Sheet', icon: Truck, badge: pendingCodOrders.length ? `${pendingCodOrders.length} COD` : '0', badgeCls: 'bg-[#4edea3]/10 text-[#4edea3] border border-[#4edea3]/25' },
     { id: 'customers', label: 'Customers & Aura', icon: Users, badge: String(customers.length), badgeCls: 'bg-[#292931] text-[#bbcabf]' },
@@ -1193,7 +1124,7 @@ export default function App() {
           <div className="h-3 w-[1px] bg-[#3c4a42]/50" />
           <span className="font-mono-num text-[11px] text-[#bbcabf] flex items-center gap-1.5 truncate">
             <span className="font-semibold text-[#e3e1ec]">AOORa Store</span>
-            <span className="text-[#86948a]">·</span><span>v2.5</span><span className="text-[#86948a]">·</span>
+            <span className="text-[#86948a]">·</span><span>v2.6</span><span className="text-[#86948a]">·</span>
             <span className={`flex items-center gap-1 ${pbOnline ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${pbOnline ? 'bg-[#4edea3] animate-pulse' : 'bg-[#fc7c78]'}`} />
               {pbLoading ? 'Connecting...' : pbOnline ? 'Live' : 'Offline'}
@@ -1290,15 +1221,15 @@ export default function App() {
           </div>
         </div>
 
-        {/* PocketBase Live Badge + Server URL + Backups */}
+        {/* Database Live Badge + Server URL + Backups */}
         <div className="flex flex-col gap-2 pt-2 border-t border-[#3c4a42]/25">
           <div className="px-2 py-1.5 rounded bg-[#0d0e15] border border-[#3c4a42]/40 space-y-1.5">
             <div className="flex items-center justify-between font-mono-num text-[10px]">
               <span className={`flex items-center gap-1.5 font-semibold ${pbOnline ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}`}>
                 <span className={`w-2 h-2 rounded-full ${pbOnline ? 'bg-[#4edea3] animate-pulse' : 'bg-[#fc7c78]'}`} />
-                {pbOnline ? 'PocketBase Live' : 'PocketBase Offline'}
+                {pbOnline ? 'Database Live' : 'Database Offline'}
               </span>
-              <button type="button" onClick={() => void syncFromPocketBase()} title="Refresh sync" className="text-[#86948a] hover:text-[#4edea3]">
+              <button type="button" onClick={() => void syncFromDatabase()} title="Refresh sync" className="text-[#86948a] hover:text-[#4edea3]">
                 <RefreshCw className="w-3 h-3" />
               </button>
             </div>
@@ -1367,7 +1298,7 @@ export default function App() {
                     <span>AOORa Store · Local COD</span><span className="text-[#86948a]">·</span>
                     <span>{inventory.length} Pieces Tracked</span><span className="text-[#86948a]">·</span>
                     <span className={pbOnline ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}>
-                      {pbOnline ? 'PocketBase Realtime Active' : 'PocketBase Offline'}
+                      {pbOnline ? 'Database Live' : 'Database Offline'}
                     </span>
                   </div>
                 </div>
@@ -1450,7 +1381,7 @@ export default function App() {
                   </div>
                   <div className="flex items-center justify-between font-mono-num text-[10px] text-[#bbcabf]">
                     <span>{formatSYP(totalAdSpend, fxRate)}</span>
-                    <button onClick={() => { setActiveTab('instagram'); setIgSubTab('reels'); }} className="text-[#4edea3] hover:underline">Open Reels →</button>
+                    <button onClick={() => setActiveTab('instagram')} className="text-[#4edea3] hover:underline">Open Reels →</button>
                   </div>
                 </div>
               </div>
@@ -1671,7 +1602,7 @@ export default function App() {
                   {(linkedReel || item.linkedPostUrl) && (
                     <div className="flex items-center justify-between px-1.5 py-1 rounded bg-[#1a1b22] font-mono-num text-[9px]">
                       {linkedReel ? (
-                        <button onClick={() => { setActiveTab('instagram'); setIgSubTab('reels'); openReelDetails(linkedReel); }} className="text-[#ffb95f] hover:underline flex items-center gap-1 truncate">
+                        <button onClick={() => { setActiveTab('instagram'); openReelDetails(linkedReel); }} className="text-[#ffb95f] hover:underline flex items-center gap-1 truncate">
                           <Film className="w-2.5 h-2.5 shrink-0" />{linkedReel.code}
                         </button>
                       ) : <span className="text-[#86948a]">IG Post Linked</span>}
@@ -1921,7 +1852,7 @@ export default function App() {
                 <div className="p-10 text-center rounded bg-[#1a1b22] border border-[#3c4a42]/35 space-y-2">
                   <Truck className="w-7 h-7 text-[#3c4a42] mx-auto" />
                   <div className="text-[13px] font-semibold">No deliveries scheduled on this loop</div>
-                  <p className="font-mono-num text-[10px] text-[#86948a]">Book an order from Overview, Inventory, or IG Inbox to populate this dispatch sheet.</p>
+                  <p className="font-mono-num text-[10px] text-[#86948a]">Book an order from Overview or Inventory to populate this dispatch sheet.</p>
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -2044,333 +1975,226 @@ export default function App() {
           );
         })()}
 
-        {/* ================= TAB 4: INSTAGRAM (WEBHOOK INBOX + REELS) ================= */}
-        {activeTab === 'instagram' && (
-          <div className="flex flex-col min-h-[calc(100vh-36px)] w-full max-w-full overflow-x-hidden">
-            <div className="px-4 py-2 bg-[#1a1b22] border-b border-[#3c4a42]/35 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1 bg-[#0d0e15] p-0.5 rounded border border-[#3c4a42]/40 font-mono-num text-[11px]">
-                <button onClick={() => setIgSubTab('inbox')} className={`px-3 py-1 rounded flex items-center gap-1.5 ${igSubTab === 'inbox' ? 'bg-[#1e1f26] text-[#4edea3] font-semibold' : 'text-[#86948a] hover:text-[#e3e1ec]'}`}>
-                  <MessageSquare className="w-3.5 h-3.5" /><span>IG Inbox &amp; DMs</span>
-                  <span className={`px-1.5 rounded text-[9px] ${unansweredDmCount > 0 ? 'bg-[#ee9800]/20 text-[#ffb95f]' : 'bg-[#292931] text-[#86948a]'}`}>{unansweredDmCount} Unanswered</span>
-                </button>
-                <button onClick={() => setIgSubTab('reels')} className={`px-3 py-1 rounded flex items-center gap-1.5 ${igSubTab === 'reels' ? 'bg-[#1e1f26] text-[#4edea3] font-semibold' : 'text-[#86948a] hover:text-[#e3e1ec]'}`}>
-                  <Film className="w-3.5 h-3.5" /><span>Reels &amp; Boosts</span>
-                  <span className="px-1 rounded bg-[#292931] text-[#bbcabf] text-[9px]">{reels.length}</span>
-                </button>
+        {/* ================= TAB 4: INSTAGRAM REELS & BOOSTS ================= */}
+        {activeTab === 'instagram' && (() => {
+          const adPoolCap = Math.max(1, Number(adBudgetCapUsd) || 40);
+          const enrichedReels = reels.map((r) => {
+            const linkedPieces = inventory.filter((i) => i.linkedReelId === r.id);
+            const linkedSoldCount = linkedPieces.filter((i) => i.status === 'sold').length;
+            const reelOrders = orders.filter((o) => o.sourceReelId === r.id && !['cancelled', 'no_show'].includes(o.status));
+            const paid = reelOrders.filter((o) => o.status === 'delivered');
+            const paidRevenue = paid.reduce((s, o) => s + o.priceUsd, 0);
+            const grossProfit = paid.reduce((s, o) => {
+              const it = inventory.find((i) => i.id === o.itemId);
+              return s + (o.priceUsd - (it ? it.costUsd : 0));
+            }, 0);
+            const netProfit = grossProfit - r.spendUsd;
+            const roas = r.spendUsd > 0 ? (paidRevenue / r.spendUsd).toFixed(1) : null;
+            return {
+              ...r,
+              linkedPiecesCount: linkedPieces.length,
+              linkedSoldCount,
+              closedOrders: paid.length,
+              pendingCount: reelOrders.length - paid.length,
+              paidRevenue,
+              grossProfit,
+              netProfit,
+              roas,
+              selfFunded: r.spendUsd > 0 && grossProfit >= r.spendUsd,
+            };
+          });
+
+          const totalLinkedPieces = enrichedReels.reduce((s, r) => s + r.linkedPiecesCount, 0);
+          const totalLinkedSold = enrichedReels.reduce((s, r) => s + r.linkedSoldCount, 0);
+          const totalFlywheelOrders = enrichedReels.reduce((s, r) => s + r.closedOrders, 0);
+          const totalFlywheelPending = enrichedReels.reduce((s, r) => s + r.pendingCount, 0);
+          const totalFlywheelRevenue = enrichedReels.reduce((s, r) => s + r.paidRevenue, 0);
+          const totalFlywheelProfit = enrichedReels.reduce((s, r) => s + r.grossProfit, 0);
+          const totalNetVsAds = totalFlywheelProfit - totalAdSpend;
+          const totalRoas = totalAdSpend > 0 ? (totalFlywheelRevenue / totalAdSpend).toFixed(2) : '0.00';
+
+          const visibleReels = enrichedReels.filter((r) => (
+            reelFilter === 'organic' ? r.status === 'organic'
+              : reelFilter === 'boosted' ? r.status === 'boosted'
+                : reelFilter === 'top' ? (r.closedOrders >= 1 || r.grossProfit > 0)
+                  : true
+          ));
+
+          return (
+            <div className="p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#3c4a42]/35">
+                <div>
+                  <div className="font-mono-num text-[10px] text-[#86948a]">AOORa Store / Clothes / <span className="text-[#4edea3]">Instagram Reels</span></div>
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <h1 className="text-[18px] font-semibold">Instagram Reels &amp; Boost ROI</h1>
+                    <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-[#1e1f26] text-[#bbcabf]">{reels.length} Logged</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => setNewReelModalOpen(true)} className="h-7 px-2.5 rounded bg-[#1e1f26] hover:bg-[#292931] border border-[#3c4a42]/45 text-[11px] flex items-center gap-1">
+                    <Plus className="w-3.5 h-3.5" /><span>Log New Reel</span>
+                  </button>
+                  <button onClick={() => openBoostModal()} className="h-7 px-2.5 rounded bg-[#4edea3] hover:bg-[#6ffbbe] text-[#003824] font-semibold text-[11px] flex items-center gap-1">
+                    <Rocket className="w-3.5 h-3.5" /><span>Record Boost</span>
+                  </button>
+                </div>
               </div>
 
-              {igSubTab === 'inbox' ? (
-                <div className="flex items-center flex-wrap gap-2 font-mono-num text-[10px]">
-                  <span className="hidden lg:flex items-center gap-1.5 text-[#86948a]">@aoora.store · Webhook Ready</span>
-                  <button onClick={() => setShowOrderPanel((v) => !v)} className="h-7 px-2.5 rounded bg-[#1e1f26] hover:bg-[#292931] border border-[#3c4a42]/45 text-[#bbcabf] flex items-center gap-1">
-                    <Package className="w-3 h-3 text-[#4edea3]" /><span>{showOrderPanel ? 'Hide Order Panel' : 'Open Order Panel'}</span>
-                  </button>
-                  <button onClick={() => setIgConnectModalOpen(true)} className="h-7 px-2.5 rounded bg-[#4edea3] hover:bg-[#6ffbbe] text-[#003824] font-semibold flex items-center gap-1.5">
-                    <Link2 className="w-3 h-3" /><span>Connect Instagram</span>
-                  </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 font-mono-num">
+                <div className="p-3 rounded bg-[#1a1b22] border border-[#3c4a42]/40 space-y-1.5">
+                  <div className="text-[10px] uppercase text-[#86948a]">Monthly Reel Cadence</div>
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[18px] font-semibold">{reels.length} / 10</span>
+                    <span className="text-[11px] text-[#4edea3]">{Math.min(100, Math.round((reels.length / 10) * 100))}%</span>
+                  </div>
+                  <div className="w-full h-1 bg-[#33343c] rounded-full overflow-hidden">
+                    <div className="h-full bg-[#4edea3]" style={{ width: `${Math.min(100, Math.round((reels.length / 10) * 100))}%` }} />
+                  </div>
                 </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <button onClick={() => setNewReelModalOpen(true)} className="h-7 px-2.5 rounded bg-[#1e1f26] hover:bg-[#292931] border border-[#3c4a42]/45 text-[11px] flex items-center gap-1"><Plus className="w-3.5 h-3.5" />Log New Reel</button>
-                  <button onClick={() => openBoostModal()} className="h-7 px-2.5 rounded bg-[#4edea3] hover:bg-[#6ffbbe] text-[#003824] font-semibold text-[11px] flex items-center gap-1"><Rocket className="w-3.5 h-3.5" />Record Boost</button>
-                </div>
-              )}
-            </div>
 
-            {igSubTab === 'inbox' ? (() => {
-              const filteredThreads = dmThreads.filter((t) => {
-                if (dmFilter === 'unanswered' && !isThreadUnanswered(t)) return false;
-                if (dmFilter === 'ad' && !t.sourceReelId && !t.reelCode) return false;
-                if (dmFilter === 'story' && !t.storyPending) return false;
-                if (dmSearch.trim() && !`${t.igHandle} ${t.messages.map((m) => m.text).join(' ')}`.toLowerCase().includes(dmSearch.toLowerCase())) return false;
-                return true;
-              });
-              const activeCust = selectedThread ? customers.find((c) => c.igHandle.toLowerCase() === selectedThread.igHandle.toLowerCase()) : null;
-              const auraPts = activeCust?.auraPoints || 0;
-              const tierInfo = getAuraTier(auraPts);
-              const activeThreadReel = selectedThread ? reels.find((r) => r.id === selectedThread.sourceReelId || (selectedThread.reelCode && r.reelCode === selectedThread.reelCode)) : null;
-              const activeUnanswered = isThreadUnanswered(selectedThread);
-
-              return (
-                <div className="flex flex-1 h-[calc(100vh-80px)] w-full max-w-full overflow-hidden">
-                  <section className="w-60 xl:w-64 shrink-0 min-w-0 bg-[#1a1b22] border-r border-[#3c4a42]/35 flex flex-col overflow-hidden">
-                    <div className="p-2.5 space-y-2 border-b border-[#3c4a42]/30">
-                      <div className="relative">
-                        <Search className="w-3 h-3 text-[#86948a] absolute left-2 top-2" />
-                        <input value={dmSearch} onChange={(e) => setDmSearch(e.target.value)} placeholder="Search @handle..." className="w-full h-7 pl-7 pr-2 rounded bg-[#0d0e15] border border-[#3c4a42]/40 font-mono-num text-[10px] focus:outline-none focus:border-[#4edea3]" />
-                      </div>
-                      <div className="flex items-center gap-1 font-mono-num text-[9px] flex-wrap">
-                        {[{ id: 'all', label: 'All' }, { id: 'unanswered', label: `Unanswered (${unansweredDmCount})` }, { id: 'ad', label: 'Reel' }, { id: 'story', label: 'Story +300' }].map((f) => (
-                          <button key={f.id} onClick={() => setDmFilter(f.id)} className={`px-1.5 py-0.5 rounded ${dmFilter === f.id ? 'bg-[#292931] text-[#4edea3]' : 'text-[#86948a] hover:text-[#e3e1ec]'}`}>{f.label}</button>
-                        ))}
-                      </div>
+                <div className="p-3 rounded bg-[#1a1b22] border border-[#3c4a42]/40 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase text-[#86948a]">Total Ad Spend</span>
+                    <button onClick={async () => { if (editingAdCap) await saveSettings({ adPoolUsd: Number(adBudgetCapUsd) || 40 }); setEditingAdCap((v) => !v); }} className="text-[9px] text-[#4edea3] hover:underline">
+                      {editingAdCap ? 'Save' : 'Edit Pool'}
+                    </button>
+                  </div>
+                  {editingAdCap ? (
+                    <CurrencyInput compact valueUsd={adBudgetCapUsd} onChangeUsd={setAdBudgetCapUsd} fxRate={fxRate} />
+                  ) : (
+                    <div className="flex items-baseline gap-1">
+                      <span className="text-[18px] font-semibold">${totalAdSpend.toFixed(0)}</span>
+                      <span className="text-[11px] text-[#86948a]">/ ${adPoolCap.toFixed(0)} Pool</span>
                     </div>
-                    <div className="flex-1 overflow-y-auto divide-y divide-[#3c4a42]/20">
-                      {filteredThreads.length === 0 ? (
-                        <div className="p-6 text-center font-mono-num text-[10px] text-[#86948a]">
-                          {dmThreads.length === 0 ? 'Waiting for live Instagram webhook DMs...' : 'No threads match this filter.'}
-                        </div>
-                      ) : filteredThreads.map((t) => {
-                        const active = selectedThread?.id === t.id;
-                        const lastMsg = t.messages[t.messages.length - 1];
-                        const linkedReel = reels.find((r) => r.id === t.sourceReelId || (t.reelCode && r.reelCode === t.reelCode));
-                        return (
-                          <button key={t.id} onClick={() => setSelectedThreadId(t.id)} className={`w-full text-left p-2.5 relative ${active ? 'bg-[#1e1f26]' : 'hover:bg-[#1e1f26]/60'}`}>
-                            {active && <span className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#4edea3]" />}
-                            <div className="flex items-start gap-2 min-w-0">
-                              <div className="w-7 h-7 rounded-full bg-[#33343c] flex items-center justify-center font-mono-num text-[10px] font-bold text-[#4edea3] shrink-0">{getInitials(t.igHandle)}</div>
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center justify-between gap-1"><span className="text-[12px] font-semibold truncate">{t.igHandle}</span><span className="font-mono-num text-[9px] text-[#86948a] shrink-0">{t.timeAgo}</span></div>
-                                <p dir={isArabicText(lastMsg?.text) ? 'rtl' : 'ltr'} className={`text-[11px] text-[#bbcabf] truncate mt-0.5 ${isArabicText(lastMsg?.text) ? 'text-right' : ''}`}>{lastMsg?.text}</p>
-                                <div className="flex items-center gap-1 mt-1 flex-wrap">
-                                  {linkedReel && <span className="font-mono-num text-[9px] px-1 rounded border bg-[#ee9800]/15 text-[#ffb95f] border-[#ffb95f]/30 truncate max-w-[130px]">{linkedReel.code}</span>}
-                                  {t.storyPending && !t.auraApproved && <span className="font-mono-num text-[9px] px-1 rounded bg-[#fc7c78]/15 text-[#ffb3af]">Story +300</span>}
-                                  {isThreadUnanswered(t) && <span className="ml-auto w-2 h-2 rounded-full bg-[#ffb95f]" />}
-                                </div>
-                              </div>
+                  )}
+                  <div className="text-[10px] text-[#86948a]">{formatSYP(totalAdSpend, fxRate)}</div>
+                </div>
+
+                <div className="p-3 rounded bg-[#1a1b22] border border-[#3c4a42]/40 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase text-[#86948a]">Reel Pieces Sold</span>
+                    <span className="text-[10px] text-[#4edea3]">${totalFlywheelRevenue.toFixed(0)} Paid</span>
+                  </div>
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[18px] font-semibold">{totalLinkedSold} / {totalLinkedPieces}</span>
+                    <span className="text-[10px] text-[#bbcabf]">linked pieces</span>
+                  </div>
+                  <div className="text-[10px] text-[#86948a]">
+                    {totalFlywheelOrders} closed orders{totalFlywheelPending > 0 ? ` · ${totalFlywheelPending} pending` : ''}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded bg-[#1a1b22] border border-[#3c4a42]/40 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase text-[#86948a]">Boost Flywheel ROI</span>
+                    <span className="text-[10px] text-[#ffb95f]">{totalRoas}x ROAS</span>
+                  </div>
+                  <div className="text-[18px] font-semibold text-[#4edea3]">{totalFlywheelOrders} Paid · +${totalFlywheelProfit.toFixed(0)}</div>
+                  <div className={`text-[10px] ${totalNetVsAds >= 0 ? 'text-[#bbcabf]' : 'text-[#ffb4ab]'}`}>
+                    Net vs ads: {totalNetVsAds >= 0 ? '+' : '-'}${Math.abs(totalNetVsAds).toFixed(0)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-[#1a1b22] border border-[#3c4a42]/40 rounded overflow-hidden">
+                <div className="p-2.5 border-b border-[#3c4a42]/30 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[13px] font-semibold">All Reels Performance Log</span>
+                  <div className="flex items-center gap-1 bg-[#0d0e15] p-0.5 rounded border border-[#3c4a42]/40 font-mono-num text-[10px]">
+                    {[{ id: 'all', label: 'All' }, { id: 'organic', label: 'Organic' }, { id: 'boosted', label: 'Boosted' }, { id: 'top', label: 'Top Converters' }].map((t) => (
+                      <button key={t.id} onClick={() => setReelFilter(t.id)} className={`px-2 py-0.5 rounded ${reelFilter === t.id ? 'bg-[#1e1f26] text-[#4edea3]' : 'text-[#86948a]'}`}>{t.label}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse min-w-[780px]">
+                    <thead>
+                      <tr className="h-8 bg-[#1e1f26] border-b border-[#3c4a42]/30 font-mono-num text-[10px] text-[#86948a] uppercase">
+                        <th className="px-3">Reel</th>
+                        <th className="px-3">Status</th>
+                        <th className="px-3">Pieces</th>
+                        <th className="px-3">Ad Spend</th>
+                        <th className="px-3">Orders</th>
+                        <th className="px-3">Gross Profit</th>
+                        <th className="px-3">Net / ROI</th>
+                        <th className="px-3 text-right">Flywheel</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#3c4a42]/20 text-[12px]">
+                      {visibleReels.length === 0 ? (
+                        <tr><td colSpan={8} className="px-4 py-8 text-center font-mono-num text-[11px] text-[#86948a]">No reels logged yet — click + Log New Reel above.</td></tr>
+                      ) : visibleReels.map((r) => (
+                        <tr key={r.id} onClick={() => openReelDetails(r)} className="h-10 hover:bg-[#292931]/70 cursor-pointer">
+                          <td className="px-3 font-medium">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono-num text-[10px] text-[#4edea3] shrink-0">{r.code}</span>
+                              <span className="truncate max-w-[200px]">{r.title}</span>
+                              {r.reelUrl && (
+                                <a
+                                  href={r.reelUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title="Open Reel on Instagram"
+                                  className="font-mono-num text-[9px] text-[#4edea3] hover:underline inline-flex items-center gap-0.5 shrink-0 ml-1"
+                                >
+                                  IG <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              )}
                             </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
-
-                  <section className="flex-1 flex flex-col bg-[#0d0e15] min-w-0 overflow-hidden">
-                    {!selectedThread ? (
-                      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
-                        <MessageSquare className="w-7 h-7 text-[#3c4a42]" />
-                        <div className="text-[13px] font-semibold text-[#e3e1ec]">Instagram Webhook Inbox Ready</div>
-                        <p className="font-mono-num text-[10px] text-[#86948a] max-w-xs">Connect @aoora.store to automatically stream live DMs and Reel stats into PocketBase.</p>
-                        <button onClick={() => setIgConnectModalOpen(true)} className="h-7 px-3 rounded bg-[#4edea3] hover:bg-[#6ffbbe] text-[#003824] font-semibold text-[11px] flex items-center gap-1.5">
-                          <Link2 className="w-3.5 h-3.5" />Connect Instagram
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="px-3 py-2 bg-[#1e1f26] border-b border-[#3c4a42]/35 flex items-center justify-between gap-2 min-w-0">
-                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                            <div className="w-6 h-6 rounded-full bg-[#4edea3]/15 text-[#4edea3] font-mono-num text-[10px] font-bold flex items-center justify-center shrink-0">{getInitials(selectedThread.igHandle)}</div>
-                            <span className="text-[13px] font-semibold truncate">{selectedThread.igHandle}</span>
-                            {activeThreadReel && (
-                              <button onClick={() => { setIgSubTab('reels'); openReelDetails(activeThreadReel); }} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#ee9800]/15 text-[#ffb95f] border border-[#ffb95f]/30 font-mono-num text-[9px] truncate max-w-[200px]">
-                                <Film className="w-2.5 h-2.5 shrink-0" /><span className="truncate">{activeThreadReel.title}</span>
-                              </button>
+                          </td>
+                          <td className="px-3">
+                            <span className={`font-mono-num text-[10px] px-1.5 py-0.5 rounded ${r.status === 'boosted' ? 'bg-[#4edea3]/10 text-[#4edea3]' : 'bg-[#292931] text-[#bbcabf]'}`}>
+                              {r.status === 'boosted' ? 'Boosted' : 'Organic'}
+                            </span>
+                          </td>
+                          <td className="px-3 font-mono-num text-[11px] text-[#bbcabf]">
+                            {r.linkedPiecesCount > 0 ? (
+                              <span>{r.linkedPiecesCount} {r.linkedPiecesCount === 1 ? 'piece' : 'pieces'} · <span className="text-[#4edea3]">{r.linkedSoldCount} sold</span></span>
+                            ) : (
+                              <span className="text-[#86948a]">0 linked</span>
                             )}
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button onClick={() => void toggleThreadAnswered(selectedThread)} className={`h-6 px-2 rounded font-mono-num text-[10px] border ${activeUnanswered ? 'bg-[#ee9800]/15 text-[#ffb95f] border-[#ffb95f]/35' : 'bg-[#4edea3]/10 text-[#4edea3] border-[#4edea3]/30'}`}>
-                              {activeUnanswered ? 'Mark Answered' : 'Answered ✓'}
-                            </button>
-                            <button onClick={() => setSelectedThreadId(null)} className="w-6 h-6 rounded bg-[#292931] text-[#86948a] hover:text-[#e3e1ec] flex items-center justify-center"><X className="w-3.5 h-3.5" /></button>
-                          </div>
-                        </div>
-
-                        <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
-                          {selectedThread.messages.map((m) => {
-                            const isOut = m.sender !== 'customer';
-                            const rtl = isArabicText(m.text);
-                            return (
-                              <div key={m.id} className={`flex flex-col max-w-[82%] ${isOut ? 'ml-auto items-end' : 'items-start'}`}>
-                                <div className="font-mono-num text-[9px] text-[#86948a] mb-0.5 px-1">{isOut ? `AOORa Store · ${m.time}` : `${selectedThread.igHandle} · ${m.time}`}</div>
-                                <div dir={rtl ? 'rtl' : 'ltr'} className={`p-2.5 rounded-lg text-[12px] leading-relaxed break-words ${rtl ? 'text-right' : ''} ${isOut ? 'bg-[#292931]' : 'bg-[#1e1f26] border border-[#3c4a42]/30'}`}>{m.text}</div>
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        <div className="px-3 py-1.5 bg-[#1a1b22] border-t border-[#3c4a42]/25 flex items-center gap-1.5 overflow-x-auto">
-                          {[
-                            { label: '📐 Measurements', text: 'القياسات بالسنتيمتر جاهزة، قطعة 1-of-1 مغسولة ومكوية وجاهزة للتوصيل.' },
-                            { label: '📍 Ask Area & Phone', text: 'لو سمحت ابعتلنا الحي بالتفصيل بدمشق ورقم الموبايل للتأكيد.' },
-                            { label: '🚚 Thursday Loop', text: 'تم الحجز! التوصيل يوم الخميس مع اتصال تأكيد قبل بساعتين.' },
-                          ].map((chip) => (
-                            <button key={chip.label} onClick={() => void sendDmMessage(chip.text)} className="px-2 py-1 rounded bg-[#292931] hover:bg-[#33343c] font-mono-num text-[10px] text-[#bbcabf] whitespace-nowrap">{chip.label}</button>
-                          ))}
-                        </div>
-
-                        <form onSubmit={(e) => { e.preventDefault(); void sendDmMessage(); }} className="p-2.5 bg-[#1e1f26] border-t border-[#3c4a42]/35 flex gap-2 min-w-0">
-                          <input value={dmInput} onChange={(e) => setDmInput(e.target.value)} placeholder={`Reply to ${selectedThread.igHandle}...`} className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[#0d0e15] border border-[#3c4a42]/40 text-[12px] focus:outline-none focus:border-[#4edea3]" />
-                          <button type="submit" className="h-8 px-3 rounded bg-[#4edea3] hover:bg-[#6ffbbe] text-[#003824] font-semibold text-[12px] flex items-center gap-1 shrink-0"><Send className="w-3.5 h-3.5" />Send</button>
-                        </form>
-                      </>
-                    )}
-                  </section>
-
-                  {showOrderPanel && (
-                    <aside className="w-72 xl:w-80 shrink-0 min-w-0 bg-[#1a1b22] border-l border-[#3c4a42]/35 overflow-y-auto p-3 space-y-3">
-                      {!selectedThread ? (
-                        <div className="p-4 rounded bg-[#1e1f26] border border-[#3c4a42]/35 text-center font-mono-num text-[10px] text-[#86948a]">Select a DM thread to use Fast Order Entry &amp; Aura Inspector.</div>
-                      ) : (
-                        <>
-                          <div className="p-2.5 rounded bg-[#1e1f26] border border-[#3c4a42]/35 space-y-2">
-                            <div className="flex items-center justify-between gap-2"><span className="text-[12px] font-semibold truncate">{selectedThread.igHandle}</span><span className={`font-mono-num text-[10px] px-1.5 py-0.5 rounded border shrink-0 ${tierInfo.badgeCls}`}>{tierInfo.tier}</span></div>
-                            <div className="flex items-baseline justify-between font-mono-num"><span className="text-[16px] font-bold text-[#4edea3]">{auraPts.toLocaleString()} Aura</span><span className="text-[10px] text-[#86948a]">{tierInfo.needed > 0 ? `${tierInfo.needed} to next` : 'Max Tier'}</span></div>
-                            <div className="w-full h-1.5 rounded-full bg-[#0d0e15] overflow-hidden"><div className="h-full bg-[#4edea3]" style={{ width: `${tierInfo.pct}%` }} /></div>
-                            {selectedThread.storyPending && (
+                          </td>
+                          <td className="px-3 font-mono-num text-[11px]">${r.spendUsd.toFixed(2)}</td>
+                          <td className="px-3 font-mono-num text-[11px] font-semibold">
+                            {r.closedOrders} paid{r.pendingCount > 0 ? <span className="text-[#ffb95f] font-normal"> (+{r.pendingCount})</span> : ''}
+                          </td>
+                          <td className={`px-3 font-mono-num text-[11px] font-semibold ${r.grossProfit > 0 ? 'text-[#4edea3]' : 'text-[#86948a]'}`}>
+                            +${r.grossProfit.toFixed(0)}
+                          </td>
+                          <td className="px-3 font-mono-num text-[11px]">
+                            <span className={r.netProfit > 0 ? 'text-[#4edea3] font-semibold' : r.netProfit < 0 ? 'text-[#ffb4ab] font-semibold' : 'text-[#86948a]'}>
+                              {r.netProfit >= 0 ? `+$${r.netProfit.toFixed(0)}` : `-$${Math.abs(r.netProfit).toFixed(0)}`}
+                            </span>
+                            {r.roas && <span className="text-[#ffb95f] text-[10px] ml-1.5">· {r.roas}x</span>}
+                          </td>
+                          <td className="px-3 text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {r.selfFunded ? (
+                                <span className="font-mono-num text-[10px] bg-[#4edea3]/15 text-[#4edea3] border border-[#4edea3]/30 px-2 py-0.5 rounded font-semibold">Self-Funded ✓</span>
+                              ) : (
+                                <button onClick={() => openBoostModal(r.id)} className="font-mono-num text-[10px] bg-[#292931] hover:bg-[#4edea3] hover:text-[#003824] text-[#ffb95f] px-2 py-0.5 rounded">
+                                  {r.status === 'organic' ? 'Boost Reel →' : '+ Add Spend'}
+                                </button>
+                              )}
                               <button
-                                disabled={selectedThread.auraApproved}
-                                onClick={async () => {
-                                  await awardAura({ customerId: activeCust?.id, igHandle: selectedThread.igHandle, points: 300, reason: 'Verified IG Story Mention (@aoora.store)' });
-                                  const updated = await pbApi.dm_threads.update(selectedThread.id, { auraApproved: true });
-                                  setDmThreads((prev) => upsertById(prev, updated));
-                                }}
-                                className={`w-full h-7 rounded font-mono-num text-[11px] font-semibold flex items-center justify-center gap-1 ${selectedThread.auraApproved ? 'bg-[#292931] text-[#4edea3]' : 'bg-[#4edea3] text-[#003824]'}`}
+                                type="button"
+                                onClick={() => void deleteReel(r.id)}
+                                title="Delete reel"
+                                className="p-1 rounded bg-[#0d0e15] hover:bg-[#93000a]/50 text-[#86948a] hover:text-[#ffb4ab]"
                               >
-                                <Star className="w-3.5 h-3.5" />{selectedThread.auraApproved ? 'Approved (+300 Aura)' : 'Approve +300 Aura'}
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                          </div>
-
-                          <div className="p-2.5 rounded bg-[#1e1f26] border border-[#3c4a42]/35 space-y-2">
-                            <div className="flex items-center justify-between"><span className="text-[12px] font-semibold">Fast Order Entry (COD)</span><span className="font-mono-num text-[9px] text-[#4edea3]">1-of-1 Lock</span></div>
-                            <select value={inboxOrderForm.itemId} onChange={(e) => { const it = availPieces.find((x) => x.id === e.target.value); setInboxOrderForm((f) => ({ ...f, itemId: e.target.value, priceUsd: it ? String(it.priceUsd) : '' })); }} className="w-full h-7 px-2 rounded bg-[#0d0e15] border border-[#3c4a42]/45 text-[11px]">
-                              {availPieces.length === 0 && <option value="">No available pieces</option>}
-                              {availPieces.map((p) => <option key={p.id} value={p.id}>{p.sku} · {p.title} ({p.size}) — ${p.priceUsd}</option>)}
-                            </select>
-                            <div className="grid grid-cols-2 gap-2">
-                              <div><label className="font-mono-num text-[9px] text-[#86948a] block mb-0.5">Price</label><CurrencyInput compact valueUsd={inboxOrderForm.priceUsd} onChangeUsd={(v) => setInboxOrderForm((f) => ({ ...f, priceUsd: v }))} fxRate={fxRate} /></div>
-                              <div><label className="font-mono-num text-[9px] text-[#86948a] block mb-0.5">Delivery</label><CurrencyInput compact valueUsd={inboxOrderForm.deliveryFeeUsd} onChangeUsd={(v) => setInboxOrderForm((f) => ({ ...f, deliveryFeeUsd: v }))} fxRate={fxRate} /></div>
                             </div>
-                            <select value={inboxOrderForm.district} onChange={(e) => setInboxOrderForm((f) => ({ ...f, district: e.target.value }))} className="w-full h-7 px-2 rounded bg-[#0d0e15] border border-[#3c4a42]/45 text-[11px]">
-                              {DISTRICTS.map((d) => <option key={d.key} value={d.key}>{d.en} · {d.ar}</option>)}
-                              <option value="Custom">Custom Area...</option>
-                            </select>
-                            <textarea dir="rtl" rows={2} value={inboxOrderForm.arabicAddress} onChange={(e) => setInboxOrderForm((f) => ({ ...f, arabicAddress: e.target.value }))} placeholder="العنوان التفصيلي..." className="w-full p-1.5 rounded bg-[#0d0e15] border border-[#3c4a42]/45 text-[11px] text-right resize-none" />
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <input value={inboxOrderForm.phone} onChange={(e) => setInboxOrderForm((f) => ({ ...f, phone: e.target.value }))} className="w-full h-7 px-2 rounded bg-[#0d0e15] border border-[#3c4a42]/45 font-mono-num text-[10px]" />
-                              <select value={inboxOrderForm.deliveryLoop} onChange={(e) => setInboxOrderForm((f) => ({ ...f, deliveryLoop: e.target.value }))} className="w-full h-7 px-1.5 rounded bg-[#0d0e15] border border-[#3c4a42]/45 font-mono-num text-[10px]">
-                                <option value="monday">Monday</option><option value="thursday">Thursday</option><option value="custom">Custom</option>
-                              </select>
-                            </div>
-                            <button disabled={!inboxOrderForm.itemId} onClick={() => void createOrder({ ...inboxOrderForm, isHold: false })} className="w-full h-8 rounded bg-[#4edea3] hover:bg-[#6ffbbe] disabled:opacity-40 text-[#003824] font-semibold text-[11px]">Confirm Order (Lock Piece)</button>
-                            <button disabled={!inboxOrderForm.itemId} onClick={() => void createOrder({ ...inboxOrderForm, isHold: true })} className="w-full h-6 rounded bg-[#292931] disabled:opacity-40 text-[#bbcabf] font-mono-num text-[10px]">Hold Stock 2h (Pending)</button>
-                          </div>
-                        </>
-                      )}
-                    </aside>
-                  )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              );
-            })() : (() => {
-              const adPoolCap = Math.max(1, Number(adBudgetCapUsd) || 40);
-              const totalDms = reels.reduce((s, r) => s + r.dms, 0);
-              const avgCostPerDm = totalDms > 0 ? (totalAdSpend / totalDms).toFixed(2) : '0.00';
-              const enrichedReels = reels.map((r) => {
-                const reelOrders = orders.filter((o) => o.sourceReelId === r.id && !['cancelled', 'no_show'].includes(o.status));
-                const paid = reelOrders.filter((o) => o.status === 'delivered');
-                const grossProfit = paid.reduce((s, o) => {
-                  const it = inventory.find((i) => i.id === o.itemId);
-                  return s + (o.priceUsd - (it ? it.costUsd : 0));
-                }, 0);
-                return { ...r, closedOrders: paid.length, pendingCount: reelOrders.length - paid.length, grossProfit, costPerDm: r.dms > 0 ? (r.spendUsd / r.dms).toFixed(2) : '0.00', selfFunded: r.spendUsd > 0 && grossProfit >= r.spendUsd };
-              });
-              const organicWinners = enrichedReels.filter((r) => r.status === 'organic' && r.saves >= 100);
-              const totalFlywheelOrders = enrichedReels.reduce((s, r) => s + r.closedOrders, 0);
-              const totalFlywheelProfit = enrichedReels.reduce((s, r) => s + r.grossProfit, 0);
-              const visibleReels = enrichedReels.filter((r) => reelFilter === 'organic' ? r.status === 'organic' : reelFilter === 'boosted' ? r.status === 'boosted' : reelFilter === 'top' ? (r.closedOrders >= 1 || r.grossProfit > 0) : true);
-
-              return (
-                <div className="p-4 space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 font-mono-num">
-                    <div className="p-3 rounded bg-[#1a1b22] border border-[#3c4a42]/40 space-y-1.5">
-                      <div className="text-[10px] uppercase text-[#86948a]">Monthly Reel Cadence</div>
-                      <div className="flex items-baseline justify-between"><span className="text-[18px] font-semibold">{reels.length} / 10</span><span className="text-[11px] text-[#4edea3]">{Math.min(100, Math.round((reels.length / 10) * 100))}%</span></div>
-                      <div className="w-full h-1 bg-[#33343c] rounded-full overflow-hidden"><div className="h-full bg-[#4edea3]" style={{ width: `${Math.min(100, Math.round((reels.length / 10) * 100))}%` }} /></div>
-                    </div>
-                    <div className="p-3 rounded bg-[#1a1b22] border border-[#3c4a42]/40 space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] uppercase text-[#86948a]">Total Ad Spend</span>
-                        <button onClick={async () => { if (editingAdCap) await saveSettings({ adPoolUsd: Number(adBudgetCapUsd) || 40 }); setEditingAdCap((v) => !v); }} className="text-[9px] text-[#4edea3] hover:underline">{editingAdCap ? 'Save' : 'Edit Pool'}</button>
-                      </div>
-                      {editingAdCap ? <CurrencyInput compact valueUsd={adBudgetCapUsd} onChangeUsd={setAdBudgetCapUsd} fxRate={fxRate} /> : (
-                        <div className="flex items-baseline gap-1"><span className="text-[18px] font-semibold">${totalAdSpend.toFixed(0)}</span><span className="text-[11px] text-[#86948a]">/ ${adPoolCap.toFixed(0)} Pool</span></div>
-                      )}
-                      <div className="text-[10px] text-[#86948a]">{formatSYP(totalAdSpend, fxRate)}</div>
-                    </div>
-                    <div className="p-3 rounded bg-[#1a1b22] border border-[#3c4a42]/40 space-y-1.5">
-                      <div className="text-[10px] uppercase text-[#86948a]">Cost per DM</div>
-                      <div className="flex items-baseline justify-between"><span className="text-[18px] font-semibold">${avgCostPerDm}</span><span className="text-[10px] text-[#4edea3]">{totalDms} DMs</span></div>
-                      <div className="text-[10px] text-[#86948a]">IG Direct routed</div>
-                    </div>
-                    <div className="p-3 rounded bg-[#1a1b22] border border-[#3c4a42]/40 space-y-1.5">
-                      <div className="text-[10px] uppercase text-[#86948a]">Boost Flywheel ROI</div>
-                      <div className="text-[18px] font-semibold text-[#4edea3]">{totalFlywheelOrders} Paid · +${totalFlywheelProfit.toFixed(0)}</div>
-                      <div className="text-[10px] text-[#bbcabf]">Net vs ads: ${(totalFlywheelProfit - totalAdSpend).toFixed(0)}</div>
-                    </div>
-                  </div>
-
-                  {organicWinners.length > 0 && (
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-2"><Flame className="w-4 h-4 text-[#ffb95f]" /><h2 className="text-[13px] font-semibold">Ready to Boost (Organic Winners)</h2></div>
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                        {organicWinners.map((r) => (
-                          <div key={r.id} className="p-3 rounded bg-[#1a1b22] border border-[#ffb95f]/35 flex items-center justify-between gap-3">
-                            <div className="min-w-0 space-y-1">
-                              <div className="font-mono-num text-[10px] text-[#ffb95f]">{r.code} · Algorithm Push Detected</div>
-                              <div className="text-[13px] font-semibold truncate">{r.title}</div>
-                              <div className="font-mono-num text-[10px] text-[#bbcabf]">{(r.reach / 1000).toFixed(1)}k reach · <span className="text-[#4edea3]">{r.saves} saves</span> · {r.shares} shares</div>
-                            </div>
-                            <button onClick={() => openBoostModal(r.id)} className="h-7 px-3 rounded bg-[#4edea3] text-[#003824] font-semibold text-[11px] shrink-0 flex items-center gap-1"><Rocket className="w-3.5 h-3.5" />Boost Reel</button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="bg-[#1a1b22] border border-[#3c4a42]/40 rounded overflow-hidden">
-                    <div className="p-2.5 border-b border-[#3c4a42]/30 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[13px] font-semibold">All Reels Performance Log</span>
-                      <div className="flex items-center gap-1 bg-[#0d0e15] p-0.5 rounded border border-[#3c4a42]/40 font-mono-num text-[10px]">
-                        {[{ id: 'all', label: 'All' }, { id: 'organic', label: 'Organic' }, { id: 'boosted', label: 'Boosted' }, { id: 'top', label: 'Top Converters' }].map((t) => (
-                          <button key={t.id} onClick={() => setReelFilter(t.id)} className={`px-2 py-0.5 rounded ${reelFilter === t.id ? 'bg-[#1e1f26] text-[#4edea3]' : 'text-[#86948a]'}`}>{t.label}</button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse min-w-[760px]">
-                        <thead>
-                          <tr className="h-8 bg-[#1e1f26] border-b border-[#3c4a42]/30 font-mono-num text-[10px] text-[#86948a] uppercase">
-                            <th className="px-3">Reel</th><th className="px-3">Status</th><th className="px-3">Reach · Saves · Shares</th><th className="px-3">Ad Spend</th>
-                            <th className="px-3">DMs</th><th className="px-3">Orders</th><th className="px-3">Gross Profit</th><th className="px-3 text-right">Flywheel</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#3c4a42]/20 text-[12px]">
-                          {visibleReels.length === 0 ? (
-                            <tr><td colSpan={8} className="px-4 py-8 text-center font-mono-num text-[11px] text-[#86948a]">No reels logged yet — click + Log New Reel above.</td></tr>
-                          ) : visibleReels.map((r) => (
-                            <tr key={r.id} onClick={() => openReelDetails(r)} className="h-10 hover:bg-[#292931]/70 cursor-pointer">
-                              <td className="px-3 font-medium"><span className="font-mono-num text-[10px] text-[#4edea3] mr-1.5">{r.code}</span>{r.title}</td>
-                              <td className="px-3"><span className={`font-mono-num text-[10px] px-1.5 py-0.5 rounded ${r.status === 'boosted' ? 'bg-[#4edea3]/10 text-[#4edea3]' : 'bg-[#292931] text-[#bbcabf]'}`}>{r.status === 'boosted' ? `Boosted ($${r.spendUsd})` : 'Organic Only'}</span></td>
-                              <td className="px-3 font-mono-num text-[11px] text-[#bbcabf]">{(r.reach / 1000).toFixed(1)}k · {r.saves}s · {r.shares}sh</td>
-                              <td className="px-3 font-mono-num text-[11px]">${r.spendUsd.toFixed(2)}</td>
-                              <td className="px-3 font-mono-num text-[11px] text-[#bbcabf]">{r.dms} · ${r.costPerDm}/DM</td>
-                              <td className="px-3 font-mono-num text-[11px] font-semibold">{r.closedOrders} paid{r.pendingCount > 0 ? <span className="text-[#ffb95f] font-normal"> (+{r.pendingCount})</span> : ''}</td>
-                              <td className={`px-3 font-mono-num text-[11px] font-semibold ${r.grossProfit > 0 ? 'text-[#4edea3]' : 'text-[#86948a]'}`}>+${r.grossProfit.toFixed(0)}</td>
-                              <td className="px-3 text-right" onClick={(e) => e.stopPropagation()}>
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  {r.selfFunded ? <span className="font-mono-num text-[10px] bg-[#4edea3]/15 text-[#4edea3] border border-[#4edea3]/30 px-2 py-0.5 rounded font-semibold">Self-Funded ✓</span>
-                                    : <button onClick={() => openBoostModal(r.id)} className="font-mono-num text-[10px] bg-[#292931] hover:bg-[#4edea3] hover:text-[#003824] text-[#ffb95f] px-2 py-0.5 rounded">{r.status === 'organic' ? 'Boost Reel →' : '+ Add Spend'}</button>}
-                                  <button
-                                    type="button"
-                                    onClick={() => void deleteReel(r.id)}
-                                    title="Delete reel"
-                                    className="p-1 rounded bg-[#0d0e15] hover:bg-[#93000a]/50 text-[#86948a] hover:text-[#ffb4ab]"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
-        )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* ================= TAB 5: CUSTOMERS & AURA CRM ================= */}
         {activeTab === 'customers' && (() => {
@@ -2599,9 +2423,9 @@ export default function App() {
         editingPieceId={editingPieceId} pieceForm={pieceForm} setPieceForm={setPieceForm}
         onPhotoChange={handlePiecePhotoUpload} onSubmitPiece={savePiece}
         selectedReelId={selectedReelId} setSelectedReelId={setSelectedReelId}
-        editingReelStats={editingReelStats} setEditingReelStats={setEditingReelStats}
-        reelStatsDraft={reelStatsDraft} setReelStatsDraft={setReelStatsDraft}
-        onSaveReelStats={saveReelStats} onOpenBoost={openBoostModal}
+        editingReel={editingReel} setEditingReel={setEditingReel}
+        reelEditDraft={reelEditDraft} setReelEditDraft={setReelEditDraft}
+        onSaveReelEdit={saveReelEdit} onDeleteReel={deleteReel} onOpenBoost={openBoostModal}
         onJumpToSku={(sku) => { setInvBatchFilter('All Weeks'); setInvStatusFilter('all'); setInvGenderFilter('All'); setInvSearch(sku); setActiveTab('inventory'); }}
         boostModalOpen={boostModalOpen} setBoostModalOpen={setBoostModalOpen}
         boostForm={boostForm} setBoostForm={setBoostForm} onSubmitBoost={saveBoostSpend}
@@ -2637,7 +2461,6 @@ export default function App() {
         serverModalOpen={serverModalOpen} setServerModalOpen={setServerModalOpen}
         serverUrlDraft={serverUrlDraft} setServerUrlDraft={setServerUrlDraft}
         onSaveServerUrl={handleSaveServerUrl} onResetServerUrl={handleResetServerUrl}
-        igConnectModalOpen={igConnectModalOpen} setIgConnectModalOpen={setIgConnectModalOpen}
         toast={toast}
       />
     </div>
