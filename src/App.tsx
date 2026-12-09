@@ -7,8 +7,7 @@ import {
 } from 'lucide-react';
 import {
   pbApi, getPbUrl, updatePbUrl, resetPbUrlToAuto, checkPbHealth,
-  upsertById, removeById, mapSettings, mapInventory, mapOrder,
-  mapCustomer, mapAuraLedger, mapReel, mapDmThread,
+  upsertById, removeById,
   type InventoryItem, type OrderItem, type CustomerItem,
   type AuraLedgerItem, type ReelItem, type DmThreadItem,
 } from './pb';
@@ -176,31 +175,8 @@ export default function App() {
     const connect = async () => {
       const connected = await syncFromPocketBase();
       if (!active || !connected) return;
-      try {
-        unsub = await pbApi.subscribeAll((col, e) => {
-          if (!active) return;
-          setPbOnline(true);
-          if (col === 'settings' && e.action !== 'delete') {
-            const s = mapSettings(e.record);
-            if (s) {
-              setFxRate(s.fxRate);
-              setAdBudgetCapUsd(String(s.adBudgetCapUsd));
-              setTotalBudgetCapUsd(String(s.totalBudgetCapUsd));
-            }
-          } else if (col === 'inventory') {
-            setInventory((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapInventory(e.record))));
-          } else if (col === 'orders') {
-            setOrders((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapOrder(e.record))));
-          } else if (col === 'customers') {
-            setCustomers((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapCustomer(e.record))));
-          } else if (col === 'aura_ledger') {
-            setAuraLedger((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapAuraLedger(e.record))));
-          } else if (col === 'reels') {
-            setReels((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapReel(e.record))));
-          } else if (col === 'dm_threads') {
-            setDmThreads((prev) => (e.action === 'delete' ? removeById(prev, e.record.id) : upsertById(prev, mapDmThread(e.record))));
-          }
-        });
+    try {
+        unsub = await pbApi.subscribeAll();
       } catch {
         setPbOnline(false);
       }
